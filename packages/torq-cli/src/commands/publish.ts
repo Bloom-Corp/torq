@@ -66,6 +66,7 @@ import {
   schemaOf,
 } from '../health'
 import { keyIdOfPrivatePem, parseServerKeyLine } from '../keys'
+import { inPool } from '../pool'
 import { hasShipStore, realShipDoctorDeps, shipDoctorLines, type ShipDoctorDeps } from '../ship/doctor'
 import { checkRefusal, readResultFile, resultProblems, updateProblems } from '../sim/result-file'
 import { describePin } from './pin'
@@ -1695,25 +1696,6 @@ const RELEASE_REQUESTS = 4
 
 const isHashMismatch = (error: unknown): boolean =>
   error instanceof HttpError && error.status === 400 && error.code === 'hash_mismatch'
-
-/** Runs `run` on each item, `limit` at a time. The first failure stops new starts and is thrown once the rest finish. */
-async function inPool<T>(items: T[], limit: number, run: (item: T) => Promise<void>): Promise<void> {
-  let next = 0
-  let failure: { error: unknown } | null = null
-  const worker = async (): Promise<void> => {
-    while (failure === null) {
-      const item = items[next++]
-      if (item === undefined) return
-      try {
-        await run(item)
-      } catch (error) {
-        failure ??= { error }
-      }
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
-  if (failure !== null) throw (failure as { error: unknown }).error
-}
 
 /**
  * Stores what the release ships: `missing` for the files and the list, a `PUT` for each missing file (four at a time),

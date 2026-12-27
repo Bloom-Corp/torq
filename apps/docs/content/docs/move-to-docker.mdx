@@ -47,7 +47,7 @@ Checks everything before it writes anything, and changes nothing on Cloudflare. 
 - Workers that differ from this CLI in version or schema;
 - a `.torq/server-key.pub` that is not the server's current key.
 
-Then it makes K2 in `.torq/move/docker/.env` (a second run keeps it), writes the Docker folder with a second Caddy site for the console, signs this app's statements, and copies the objects from R2 into `.torq/move/data/objects/`. It asks for the R2 access key id and the secret, in that order. It prints the commands that stage the folder on the host. They create the container without starting it, so it never serves partial data. `TORQ_CHECKS=0` is in the host's `.env` until cut-over, so a started container runs no check.
+Then it makes K2 in `.torq/move/docker/.env` (a second run keeps it), writes the Docker folder with a second Caddy site for the console, signs this app's statements, and copies the objects from R2 into `.torq/move/data/objects/`, eight at a time. It asks for the R2 access key id and the secret, in that order. It prints the commands that stage the folder on the host. They create the container without starting it, so it never serves partial data. `TORQ_CHECKS=0` is in the host's `.env` until cut-over, so a started container runs no check.
 
 Two statements are signed for each app that has a build with signed answers: one that names K2, and one that names the old key (K1) with a higher number, which `abort` keeps.
 
