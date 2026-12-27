@@ -531,7 +531,7 @@ export function createTorqNotifications(deps: NotificationsDeps): TorqNotificati
       }
       if (error.code === 'install_secret' && !recovered) {
         recovered = true
-        await serial(() => recoverFrom(ids.installId))
+        await serial(() => recoverFrom(state))
         continue
       }
       throw error
@@ -601,23 +601,36 @@ export function createTorqNotifications(deps: NotificationsDeps): TorqNotificati
 
   /** `POST /v1/notify/installs`, sent only when the body changed or the install has no secret yet. */
   function register(force = false): Promise<void> {
-    return serial(async () => {
-      if (tokenWait !== null) await tokenWait
-      const state = readState()
-      const body = registrationBody()
-      const key = JSON.stringify(body)
-      if (!force && state.installSecret !== null && key === lastSent) return
-      const answer = await send('POST', '/v1/notify/installs', { body, secret: state.installSecret })
-      if (answer.status < 400) {
-        keepSecret(answer)
-        lastSent = key
-        return
-      }
-      const error = failure(answer)
-      // The secret is lost or wrong: this install can never be reached again, so it becomes a new one.
-      if (error.code === 'install_secret') return recoverFrom(state.installId)
-      throw error
-    })
+    const queued = () =>
+      serial(async () => {
+        if (tokenWait !== null) await tokenWait
+        const state = readState()
+        const body = registrationBody()
+        const key = JSON.stringify(body)
+        if (!force && state.installSecret !== null && key === lastSent) return
+        const answer = await send('POST', '/v1/notify/installs', { body, secret: state.installSecret })
+        if (answer.status < 400) {
+          keepSecret(answer)
+          lastSent = key
+          return
+        }
+        const error = failure(answer)
+        // The secret is lost or wrong: this install can never be reached again, so it becomes a new one.
+        if (error.code === 'install_secret') return recoverFrom(state)
+        throw error
+      })
+    // An install with a secret waits for its token outside the queue, so it does not hold up the calls behind it.
+    if (tokenKnown !== null && readState().installSecret !== null) return tokenWait!.then(queued)
+    return queued()
+  }
+
+  /**
+   * Before a call about this install. One with a secret is known to the server already, so this launch's registration
+   * goes beside the call; one without waits for its first.
+   */
+  async function known(): Promise<void> {
+    if (readState().installSecret === null) return register()
+    void register().catch(() => {})
   }
 
   /** Bumped by `dispose`: a registration that was waiting for the health window then finds its listeners gone. */
@@ -651,13 +664,16 @@ export function createTorqNotifications(deps: NotificationsDeps): TorqNotificati
   }
 
   /**
-   * The install id `refused` was refused its secret: make a new install id, register it, and sign it in again when the
-   * app had a user. It runs inside `serial`, and only once for an id: a second caller that was refused with the same id
-   * finds the id already replaced and goes on with the new one. The new id also changes the install's rollout bucket and
-   * experiment arm, which are drawn from it (notifications.md, section 2).
+   * The server refused the secret `refused` of an install id: make a new install id, register it, and sign it in again
+   * when the app had a user. It runs inside `serial`, and only once for an id and secret: a second caller that was
+   * refused with the same pair finds one of them replaced and goes on. The new id also changes the install's rollout
+   * bucket and experiment arm, which are drawn from it (notifications.md, section 2).
    */
-  async function recoverFrom(refused: string): Promise<void> {
-    if (readState().installId !== refused) return
+  async function recoverFrom(refused: { installId: string; installSecret: string | null }): Promise<void> {
+    const current = readState()
+    if (current.installId !== refused.installId || current.installSecret !== refused.installSecret) return
+    // A call can be refused before this launch's token is known, and no registration goes out before that.
+    if (tokenWait !== null) await tokenWait
     native.resetInstallId()
     lastSent = null
     resetRecipient()
@@ -911,12 +927,19 @@ export function createTorqNotifications(deps: NotificationsDeps): TorqNotificati
       engage()
       const epoch = ++identityEpoch
       try {
-        await register()
+        await known()
         await serial(async () => {
           // A later `identify` or `signOut` wins, whichever request finishes first.
           if (epoch !== identityEpoch) return
           identity = { userId, getUserToken: options.getUserToken, token: null }
-          await bind(identity)
+          const state = readState()
+          try {
+            await bind(identity)
+          } catch (error) {
+            // The registration may still be waiting for its token, so a lost secret can show here first.
+            if ((error as TorqNotificationsError).code !== 'install_secret') throw error
+            await recoverFrom(state)
+          }
         })
       } finally {
         // Whether or not the server took it, the inbox and preferences on screen are no longer the previous user's.
@@ -968,14 +991,14 @@ export function createTorqNotifications(deps: NotificationsDeps): TorqNotificati
 
     async preferences() {
       engage()
-      await register()
+      await known()
       const answer = await device('GET', '/v1/notify/preferences', (ids) => ids)
       return isRecord(answer.body.preferences) ? answer.body.preferences : {}
     },
 
     async setPreferences(patch) {
       engage()
-      await register()
+      await known()
       const answer = await device('PUT', '/v1/notify/preferences', (ids) => ({ ...ids, preferences: patch }))
       return isRecord(answer.body.preferences) ? answer.body.preferences : {}
     },
@@ -1096,7 +1119,7 @@ export function createTorqNotifications(deps: NotificationsDeps): TorqNotificati
     private async page(
       before: string | null,
     ): Promise<{ items: InboxItem[]; unread: number; unseen: number; next: string | null }> {
-      await register()
+      await known()
       const generation = this.generation
       const answer = await device('GET', '/v1/notify/inbox', (ids) => ({
         ...ids,
@@ -1158,7 +1181,7 @@ export function createTorqNotifications(deps: NotificationsDeps): TorqNotificati
 
     async change(ids: string[] | 'all', set: InboxSet): Promise<void> {
       if (ids !== 'all' && ids.length === 0) return
-      await register()
+      await known()
       const answer = await device('POST', '/v1/notify/inbox/status', (base) => ({
         ...base,
         ...(ids === 'all' ? { all: true } : { ids }),
@@ -1329,7 +1352,7 @@ export function createTorqNotifications(deps: NotificationsDeps): TorqNotificati
       }
       connectingGen = mine
       try {
-        await register()
+        await known()
         const answer = await device('POST', '/v1/notify/inbox/ticket', (ids) => ids)
         if (mine !== generation || subscribers === 0) return
         const ticket = answer.body.ticket
