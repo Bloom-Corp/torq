@@ -304,6 +304,11 @@ export function deleteSchedule(db: Database, appId: string, id: string, actor: s
   }).immediate()
 }
 
+/** The zone of the latest of the named installs. `+app_id` keeps SQLite on the primary key. */
+export const NAMED_ZONE_SQL = `SELECT timezone FROM notify_installs
+  WHERE +app_id = ? AND install_id IN (SELECT value FROM json_each(?))
+  ORDER BY updated_at DESC, install_id LIMIT 1`
+
 /** A recipient's time zone: the user's, then their most recently registered install's, then UTC. */
 function zoneOf(db: Database, appId: string, recipient: string, installs: string[] | null): string {
   const id = recipient.slice(2)
@@ -315,12 +320,7 @@ function zoneOf(db: Database, appId: string, recipient: string, installs: string
   }
   const install =
     installs !== null
-      ? (db
-          .query(
-            `SELECT timezone FROM notify_installs WHERE app_id = ? AND install_id IN (SELECT value FROM json_each(?))
-             ORDER BY updated_at DESC, install_id LIMIT 1`,
-          )
-          .get(appId, JSON.stringify(installs)) as { timezone: string | null } | null)
+      ? (db.query(NAMED_ZONE_SQL).get(appId, JSON.stringify(installs)) as { timezone: string | null } | null)
       : (db
           .query(
             `SELECT timezone FROM notify_installs WHERE app_id = ? AND ${recipient.startsWith('u:') ? 'user_id' : 'install_id'} = ?

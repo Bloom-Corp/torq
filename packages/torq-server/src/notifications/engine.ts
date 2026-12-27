@@ -109,6 +109,14 @@ export interface Engine {
   flushLaunches(): void
 }
 
+const INSTALL_COLUMNS =
+  'install_id, provider, device_token, permission, platform, framework, sdk_version, channel, binary_version, locale, timezone'
+
+/** The installs a run names, the latest first. `+app_id` keeps SQLite on the primary key, not all of the app's rows. */
+export const NAMED_INSTALLS_SQL = `SELECT ${INSTALL_COLUMNS} FROM notify_installs
+  WHERE +app_id = ? AND install_id IN (SELECT value FROM json_each(?))
+  ORDER BY updated_at DESC, install_id`
+
 interface RunRow {
   id: string
   trigger_id: string
@@ -272,16 +280,9 @@ export function createEngine(deps: EngineDeps): Engine {
     return JSON.stringify(entries.slice(-LOG_ENTRIES))
   }
 
-  const INSTALL_COLUMNS =
-    'install_id, provider, device_token, permission, platform, framework, sdk_version, channel, binary_version, locale, timezone'
-
   function installsOf(run: RunRow): InstallRow[] {
     if (run.installs !== null) {
-      return db
-        .query(
-          `SELECT ${INSTALL_COLUMNS} FROM notify_installs WHERE app_id = ? AND install_id IN (SELECT value FROM json_each(?))`,
-        )
-        .all(run.app_id, run.installs) as InstallRow[]
+      return db.query(NAMED_INSTALLS_SQL).all(run.app_id, run.installs) as InstallRow[]
     }
     const [kind, id] = [run.recipient.slice(0, 1), run.recipient.slice(2)]
     return db
