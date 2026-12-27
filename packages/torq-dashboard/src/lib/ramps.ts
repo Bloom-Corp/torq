@@ -16,6 +16,7 @@ import {
   type ReleaseListItem,
 } from 'torq-protocol'
 import { copy } from '@/copy'
+import { dateFormat } from '@/lib/intl'
 import { endsAtNextCheck, isCurrent } from '@/lib/ramp-state'
 import { clock } from '@/lib/audit'
 import { raiseEstimate, type Basis } from '@/lib/estimates'
@@ -63,7 +64,7 @@ export interface PanelModel {
 /** `11 Dec, 07:00`: the day and the UTC time, the way an end line says when it happened. */
 export function stamp(iso: string): string {
   const day = threeLetterMonth(
-    new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(iso)),
+    dateFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(iso)),
   )
   return `${day}, ${clock(iso)}`
 }

@@ -3,6 +3,7 @@ import type { ArmCounts, Experiment, ExperimentView, SplitReason } from 'torq-pr
 import { copy } from '@/copy'
 import { armName } from '@/lib/experiments'
 import { EMPTY, formatInt, formatRate, shortId } from '@/lib/format'
+import { numberFormat } from '@/lib/intl'
 
 // ---- Numbers ------------------------------------------------------------------------------------------------------
 
@@ -13,7 +14,7 @@ export const errorsPerThousand = (counts: Pick<ArmCounts, 'jsErrors' | 'activeDe
 /** "0.4", "12.3" or "—": one decimal, so a small number still reads as a number. */
 export function formatPerThousand(value: number | null): string {
   if (value === null) return EMPTY
-  return new Intl.NumberFormat(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value)
+  return numberFormat(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value)
 }
 
 // ---- Verdicts and the split check ----------------------------------------------------------------------------------

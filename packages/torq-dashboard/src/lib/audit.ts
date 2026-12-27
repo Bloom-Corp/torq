@@ -1,6 +1,7 @@
 import type { AuditEntry, EventAction } from 'torq-protocol'
 import { copy } from '@/copy'
 import { shortId } from '@/lib/format'
+import { dateFormat } from '@/lib/intl'
 
 /** Which glyph marks an event on a chart (docs/designs/dashboard.md, Charts → Events). */
 export type EventKind = 'rollout' | 'paused' | 'unpaused' | 'stopped' | 'enabled' | 'rollback' | 'opened' | 'resolved'
@@ -236,7 +237,7 @@ export const whoText = (entry: AuditEntry): string => {
 /** `Wednesday 2 December, 14:32 UTC`, for a mark's label. */
 export function eventTime(at: string, locale = 'en-GB'): string {
   const date = new Date(at)
-  const day = new Intl.DateTimeFormat(locale, {
+  const day = dateFormat(locale, {
     weekday: 'long',
     day: 'numeric',
     month: 'long',
@@ -246,6 +247,4 @@ export function eventTime(at: string, locale = 'en-GB'): string {
 }
 
 export const clock = (at: string, locale = 'en-GB'): string =>
-  new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' }).format(
-    new Date(at),
-  )
+  dateFormat(locale, { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' }).format(new Date(at))

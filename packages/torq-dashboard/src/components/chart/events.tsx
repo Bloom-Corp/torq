@@ -6,6 +6,7 @@ import { RolloutRing } from '@/components/state-badge'
 import { copy } from '@/copy'
 import { clock, eventKind, sentence, whoOf, type EventKind } from '@/lib/audit'
 import { shortId } from '@/lib/format'
+import { dateFormat } from '@/lib/intl'
 import { threeLetterMonth } from '@/lib/time'
 
 const GLYPHS: Record<Exclude<EventKind, 'rollout'>, { icon: LucideIcon; tone: string }> = {
@@ -55,13 +56,11 @@ export const hasAlert = (entries: AuditEntry[]) => entries.some((e) => e.action 
 
 const dayLabel = (day: string) =>
   threeLetterMonth(
-    new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(
-      new Date(`${day}T00:00:00Z`),
-    ),
+    dateFormat(undefined, { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(`${day}T00:00:00Z`)),
   )
 const weekdayLabel = (day: string) =>
   threeLetterMonth(
-    new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }).format(
+    dateFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }).format(
       new Date(`${day}T00:00:00Z`),
     ),
   )
@@ -80,7 +79,7 @@ export function markLabel(mark: Mark, days: string[]): string {
     const entry = mark.entries[0]!
     const who = whoOf(entry)
     const by = who.kind === 'machine' ? who.label : who.name
-    const date = new Intl.DateTimeFormat('en-GB', {
+    const date = dateFormat('en-GB', {
       weekday: 'long',
       day: 'numeric',
       month: 'long',
@@ -89,7 +88,7 @@ export function markLabel(mark: Mark, days: string[]): string {
     return `${sentence(entry).replace('→', 'to')}, ${by}, ${date}, ${clock(entry.at)} UTC`
   }
   const last = days[mark.to]!
-  const date = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' }).format(
+  const date = dateFormat('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' }).format(
     new Date(`${last}T00:00:00Z`),
   )
   return `${copy.chart.eventsAt(mark.entries.length, date)}`

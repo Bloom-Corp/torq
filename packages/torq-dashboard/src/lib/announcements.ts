@@ -9,6 +9,7 @@ import type {
 import { ANNOUNCEMENT_LIMITS } from 'torq-protocol'
 import { copy } from '@/copy'
 import { api } from '@/lib/api'
+import { dateFormat } from '@/lib/intl'
 import { threeLetterMonth } from '@/lib/time'
 
 // ---- The list's view -----------------------------------------------------------------------------------------------
@@ -89,9 +90,7 @@ const withYear = (date: Date, now: Date) =>
 
 /** `3 Dec`, with the year when it isn't this year. */
 export function formatDay(date: Date, now: Date, locale?: string): string {
-  return threeLetterMonth(
-    new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', ...withYear(date, now) }).format(date),
-  )
+  return threeLetterMonth(dateFormat(locale, { day: 'numeric', month: 'short', ...withYear(date, now) }).format(date))
 }
 
 /**
@@ -99,7 +98,7 @@ export function formatDay(date: Date, now: Date, locale?: string): string {
  * apart and joined here, because `Intl` joins them with "at" in some locales.
  */
 export function formatMoment(date: Date, now: Date, locale?: string): string {
-  const time = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hour12: false }).format(date)
+  const time = dateFormat(locale, { hour: '2-digit', minute: '2-digit', hour12: false }).format(date)
   return `${formatDay(date, now, locale)}, ${time}`
 }
 
