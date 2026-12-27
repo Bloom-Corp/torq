@@ -1044,17 +1044,20 @@ export function createEngine(deps: EngineDeps): Engine {
     const run = db.query("SELECT MIN(wake_at) AS at FROM notify_runs WHERE state = 'waiting'").get() as {
       at: string | null
     }
+    // Deliveries and events count only when their time is still ahead. A due one was picked by this slice, is behind
+    // `more`, or waits for room in a sender, whose next answer wakes the engine. Counting it would spin the loop.
+    const at = now.toISOString()
     const delivery = db
-      .query("SELECT MIN(next_at) AS at FROM notify_deliveries WHERE status IN ('queued', 'delivery_attempted')")
-      .get() as { at: string | null }
-    // A delivery with no `next_at` is due now; a slice has just taken those it could.
+      .query(
+        "SELECT MIN(next_at) AS at FROM notify_deliveries WHERE status IN ('queued', 'delivery_attempted') AND next_at > ?",
+      )
+      .get(at) as { at: string | null }
+    const event = db
+      .query('SELECT MIN(next_at) AS at FROM notify_events WHERE sent_at IS NULL AND next_at > ?')
+      .get(at) as { at: string | null }
     let earliest = MAX_SLEEP_MS
-    for (const at of [run.at, delivery.at])
-      if (at !== null) earliest = Math.min(earliest, Date.parse(at) - now.getTime())
-    const event = db.query('SELECT MIN(next_at) AS at FROM notify_events WHERE sent_at IS NULL').get() as {
-      at: string | null
-    }
-    if (event.at !== null) earliest = Math.min(earliest, Date.parse(event.at) - now.getTime())
+    for (const next of [run.at, delivery.at, event.at])
+      if (next !== null) earliest = Math.min(earliest, Date.parse(next) - now.getTime())
     const schedule = nextScheduleAt(db)
     if (schedule !== null) earliest = Math.min(earliest, schedule - now.getTime())
     return Math.max(0, earliest)
