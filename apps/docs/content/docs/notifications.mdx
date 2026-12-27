@@ -511,7 +511,9 @@ What a status means:
 
 A push that is too big is cut to fit in 4 KB. The body is shortened and ends with `…`, and the delivery's reason is `truncated`.
 
-Torq sends at least once. After a crash a phone can get the same push twice. The repeat has the same collapse id (iOS) or tag (Android), so it replaces the first notification if that is still on screen.
+If the connection to APNs drops while pushes are on their way, Torq sends each of them again at once on a new connection, one time. After a 500 or 503 from APNs, the push that got it waits, and the others on the connection get their answers before it closes.
+
+Torq sends at least once. After a crash or a dropped connection a phone can get the same push twice. The repeat has the same collapse id (iOS) or tag (Android), so it replaces the first notification if that is still on screen.
 
 Pushes use the server's own address to reach Apple and Google. A Docker host must reach `api.push.apple.com` and `api.sandbox.push.apple.com` on port 443, and `fcm.googleapis.com` and `oauth2.googleapis.com`. The server refuses to start notifications under a Bun older than 1.4.4. The image uses 1.4.5.
 

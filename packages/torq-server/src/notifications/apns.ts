@@ -1,6 +1,7 @@
 // The APNs sender (notifications.md, section 5, "APNs connection" and "APNs provider token"): one `node:http2` session
 // to Apple per credential and environment, the first request alone, then at most as many streams as the peer allows,
 // and Apple's answers mapped to `Outcome`s. A request that fails on the connection is tried once more on a new session.
+// Each request knows its session, so a failure on an old one never closes the one that replaced it.
 import http2 from 'node:http2'
 import { pemToDer } from 'torq-protocol'
 import { MINUTE, jittered, ladder, signJwt, type Outcome } from './provider'
@@ -55,13 +56,18 @@ export interface ApnsDeps {
 }
 
 interface Answer {
+  session: http2.ClientHttp2Session
   status: number
   headers: http2.IncomingHttpHeaders
   body: string
 }
 
 /** The session or the stream failed before Apple answered. */
-class Disconnected extends Error {}
+class Disconnected extends Error {
+  constructor(readonly session: http2.ClientHttp2Session | null) {
+    super()
+  }
+}
 
 const BREAKER_REASONS = new Set([
   'InvalidProviderToken',
@@ -99,6 +105,8 @@ export async function createApnsSender(key: ApnsKey, deps: ApnsDeps): Promise<Ap
     ['sign'],
   )
   let session: http2.ClientHttp2Session | null = null
+  // Every session not yet closed: `session`, and any that is still finishing its streams.
+  const live = new Set<http2.ClientHttp2Session>()
   let sessionNumber = 0
   let token: { jwt: string; madeAt: number; session: number } | null = null
   // True once the first request of a session has been answered. Until then one stream at a time.
@@ -127,15 +135,30 @@ export async function createApnsSender(key: ApnsKey, deps: ApnsDeps): Promise<Ap
     pump()
   }
 
+  /** Sends nothing more on `old`. If it is the current session, the next one's first request goes alone again. */
+  function forget(old: http2.ClientHttp2Session) {
+    if (session !== old) return
+    session = null
+    settled = false
+  }
+
+  /** Closes a broken session at once; its open streams fail. */
   function drop(dead: http2.ClientHttp2Session) {
-    if (session === dead) session = null
+    forget(dead)
     if (!dead.destroyed) dead.destroy()
+  }
+
+  /** Closes a session that still works; its open streams get their answers first. */
+  function retire(old: http2.ClientHttp2Session) {
+    forget(old)
+    if (!old.closed && !old.destroyed) old.close()
   }
 
   function connect(): http2.ClientHttp2Session {
     if (session && !session.closed && !session.destroyed) return session
     const created = http2.connect(deps.origin, deps.ca === undefined ? {} : { ca: deps.ca })
     session = created
+    live.add(created)
     sessionNumber++
     settled = false
     created.on('remoteSettings', () => pump())
@@ -143,13 +166,16 @@ export async function createApnsSender(key: ApnsKey, deps: ApnsDeps): Promise<Ap
       // The reason is Apple's JSON, such as `{"reason":"Shutdown"}`. It is logged; the streams the server did not
       // handle fail and are tried again on a new session.
       deps.log(`apns: GOAWAY ${code} ${data ? data.toString('utf8').slice(0, 200) : ''}`.trim())
-      if (session === created) session = null
+      forget(created)
     })
     created.on('error', (error) => {
       deps.log(`apns: session error ${(error as NodeJS.ErrnoException).code ?? error.name}`)
       drop(created)
     })
-    created.on('close', () => drop(created))
+    created.on('close', () => {
+      live.delete(created)
+      drop(created)
+    })
     return created
   }
 
@@ -184,9 +210,11 @@ export async function createApnsSender(key: ApnsKey, deps: ApnsDeps): Promise<Ap
 
   function exchange(request: ApnsRequest, jwt: string): Promise<Answer> {
     return new Promise((resolve, reject) => {
+      let used: http2.ClientHttp2Session | null = null
       let stream: http2.ClientHttp2Stream
       try {
-        stream = connect().request({
+        used = connect()
+        stream = used.request({
           ':method': 'POST',
           ':path': `/3/device/${request.token}`,
           authorization: `bearer ${jwt}`,
@@ -195,9 +223,10 @@ export async function createApnsSender(key: ApnsKey, deps: ApnsDeps): Promise<Ap
           [http2.sensitiveHeaders]: [':path', 'authorization'],
         })
       } catch {
-        reject(new Disconnected())
+        reject(new Disconnected(used))
         return
       }
+      const sentOn = used
       let status = 0
       let headers: http2.IncomingHttpHeaders = {}
       const chunks: Buffer[] = []
@@ -210,12 +239,13 @@ export async function createApnsSender(key: ApnsKey, deps: ApnsDeps): Promise<Ap
       }
       const timer = setTimeout(() => {
         stream.close(http2.constants.NGHTTP2_CANCEL)
-        finish(() => reject(new Disconnected()))
+        finish(() => reject(new Disconnected(sentOn)))
       }, REQUEST_TIMEOUT_MS)
       stream.on('response', (received) => {
         status = Number(received[':status'] ?? 0)
         headers = received
-        settled = true
+        // A late answer on a replaced session says nothing about the new one.
+        if (sentOn === session) settled = true
         pump()
       })
       stream.on('data', (chunk: Buffer) => chunks.push(chunk))
@@ -223,11 +253,11 @@ export async function createApnsSender(key: ApnsKey, deps: ApnsDeps): Promise<Ap
       const settle = () =>
         finish(() =>
           status === 0
-            ? reject(new Disconnected())
-            : resolve({ status, headers, body: Buffer.concat(chunks).toString('utf8') }),
+            ? reject(new Disconnected(sentOn))
+            : resolve({ session: sentOn, status, headers, body: Buffer.concat(chunks).toString('utf8') }),
         )
       stream.on('end', settle)
-      stream.on('error', () => finish(() => reject(new Disconnected())))
+      stream.on('error', () => finish(() => reject(new Disconnected(sentOn))))
       stream.on('close', settle)
       stream.end(request.body)
     })
@@ -248,9 +278,12 @@ export async function createApnsSender(key: ApnsKey, deps: ApnsDeps): Promise<Ap
       answer = await exchange(request, jwt)
     } catch (error) {
       if (!(error instanceof Disconnected)) throw error
-      if (session) drop(session)
+      const used = error.session
+      // A session that is already closing, after a GOAWAY, may still be answering its other streams: it is left to.
+      if (used?.closed) forget(used)
+      else if (used) drop(used)
       if (reconnected) return retryLater('Disconnected', request.tries, RETRY_5XX)
-      return attempt(request, usedNewToken, true)
+      return onNewSession(request, usedNewToken)
     }
     armIdlePing()
     const { reason, timestamp } = parseBody(answer.body)
@@ -286,13 +319,14 @@ export async function createApnsSender(key: ApnsKey, deps: ApnsDeps): Promise<Ap
     if (reason !== null && BREAKER_REASONS.has(reason)) return { kind: 'breaker', reason }
     if (status === 429) return retryLater(reason ?? 'TooManyRequests', request.tries, RETRY_429)
     if (status === 400 && reason === 'IdleTimeout') {
-      if (session) drop(session)
+      drop(answer.session)
       if (reconnected) return retryLater(reason, request.tries, RETRY_5XX)
-      return attempt(request, usedNewToken, true)
+      return onNewSession(request, usedNewToken)
     }
     if (status >= 500) {
-      // The session is dropped so the next try opens a new one, as Apple asks after a 500 or 503.
-      if (session) drop(session)
+      // The session is closed so the next try opens a new one, as Apple asks after a 500 or 503. It still works, so the
+      // pushes already on it get their answers: cutting them off could send one twice.
+      retire(answer.session)
       return retryLater(reason ?? `http_${status}`, request.tries, RETRY_5XX)
     }
     if (status === 413) return { kind: 'undelivered', reason: 'payload_too_large' }
@@ -301,10 +335,22 @@ export async function createApnsSender(key: ApnsKey, deps: ApnsDeps): Promise<Ap
     deps.log(`apns: ${status} ${reason ?? 'no reason'} for a push (a Torq bug)`)
     if (bugsInARow >= BUG_RECONNECT_AFTER) {
       bugsInARow = 0
-      if (session) drop(session)
+      drop(answer.session)
     }
     return { kind: 'undelivered', reason: reason ?? `http_${status}` }
   }
+
+  /**
+   * The one retry on a new session. It gives its slot back and waits for another, so the new session's first request
+   * goes alone and the stream limit holds. A closed sender opens no session for it.
+   */
+  async function onNewSession(request: ApnsRequest, usedNewToken: boolean): Promise<Outcome> {
+    release()
+    await acquire()
+    return closing ? stopping() : attempt(request, usedNewToken, true)
+  }
+
+  const stopping = (): Outcome => ({ kind: 'retry', reason: 'stopping', delayMs: jittered(MINUTE) })
 
   function retryLater(reason: string, tries: number, steps: readonly number[]): Outcome {
     const delayMs = ladder(steps, tries + 1)
@@ -317,7 +363,7 @@ export async function createApnsSender(key: ApnsKey, deps: ApnsDeps): Promise<Ap
       return open
     },
     async send(request) {
-      if (closing) return { kind: 'retry', reason: 'stopping', delayMs: jittered(MINUTE) }
+      if (closing) return stopping()
       await acquire()
       try {
         return await attempt(request, false, false)
@@ -328,14 +374,19 @@ export async function createApnsSender(key: ApnsKey, deps: ApnsDeps): Promise<Ap
     async close() {
       closing = true
       if (idle) clearTimeout(idle)
-      const current = session
       session = null
-      if (!current || current.destroyed) return
-      await new Promise<void>((resolve) => {
-        const force = setTimeout(() => (current.destroy(), resolve()), 2000)
-        force.unref()
-        current.close(() => (clearTimeout(force), resolve()))
-      })
+      await Promise.all(
+        [...live].map(
+          (one) =>
+            new Promise<void>((resolve) => {
+              if (one.destroyed) return resolve()
+              const force = setTimeout(() => (one.destroy(), resolve()), 2000)
+              force.unref()
+              one.once('close', () => (clearTimeout(force), resolve()))
+              if (!one.closed) one.close()
+            }),
+        ),
+      )
     },
   }
 }
