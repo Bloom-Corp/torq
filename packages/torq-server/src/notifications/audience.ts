@@ -118,18 +118,22 @@ function filterOf(audience: NotifyAudience, alias: string): { sql: string; binds
 
 /** `POST …/audience/count`: the matched installs and the recipients they make. */
 export function countAudience(db: Database, appId: string, audience: NotifyAudience) {
-  const outer = filterOf(audience, 'i')
-  const inner = filterOf(audience, 'j')
+  const { sql, binds } = filterOf(audience, 'i')
+  // Each matched user is one recipient, and so is each matched install with no user.
   const row = db
     .query(
-      `SELECT COUNT(*) AS installs,
-         COALESCE(SUM(i.user_id IS NULL OR NOT EXISTS (SELECT 1 FROM notify_installs j WHERE j.app_id = i.app_id
-           AND j.user_id = i.user_id AND j.install_id < i.install_id${inner.sql})), 0) AS recipients
-       FROM notify_installs i WHERE i.app_id = ?${outer.sql}`,
+      `SELECT COUNT(*) AS installs, COUNT(DISTINCT i.user_id) + COUNT(*) - COUNT(i.user_id) AS recipients
+       FROM notify_installs i WHERE i.app_id = ?${sql}`,
     )
-    .get(...inner.binds, appId, ...outer.binds) as { installs: number; recipients: number }
+    .get(appId, ...binds) as { installs: number; recipients: number }
   return { recipients: row.recipients, installs: row.installs }
 }
+
+/**
+ * The table of a lookup of one user's installs. It is pinned to the user's index: nothing runs ANALYZE, and SQLite
+ * would otherwise walk every install of a filtered channel, once for each install it is matching.
+ */
+const USER_INSTALLS = 'notify_installs j INDEXED BY notify_installs_user'
 
 interface Chunk {
   install_id: string
@@ -144,7 +148,7 @@ function chunkOf(db: Database, appId: string, audience: NotifyAudience, cursor: 
   return db
     .query(
       `SELECT i.install_id, i.user_id,
-         (i.user_id IS NULL OR NOT EXISTS (SELECT 1 FROM notify_installs j WHERE j.app_id = i.app_id
+         (i.user_id IS NULL OR NOT EXISTS (SELECT 1 FROM ${USER_INSTALLS} WHERE j.app_id = i.app_id
            AND j.user_id = i.user_id AND j.install_id < i.install_id${inner.sql})) AS first
        FROM notify_installs i WHERE i.app_id = ? AND i.install_id > ?${outer.sql} ORDER BY i.install_id LIMIT ?`,
     )
@@ -233,7 +237,7 @@ export function resolveAudiences(db: Database, now: Date, chunk: number, outOfTi
           : (
               db
                 .query(
-                  `SELECT j.install_id FROM notify_installs j WHERE j.app_id = ? AND j.user_id = ?${filterOf(audience, 'j').sql} ORDER BY j.install_id`,
+                  `SELECT j.install_id FROM ${USER_INSTALLS} WHERE j.app_id = ? AND j.user_id = ?${filterOf(audience, 'j').sql} ORDER BY j.install_id`,
                 )
                 .all(trigger.app_id, row.user_id, ...filterOf(audience, 'j').binds) as { install_id: string }[]
             ).map((install) => install.install_id)
