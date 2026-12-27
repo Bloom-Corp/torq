@@ -15,6 +15,8 @@ struct TorqEnvironment {
   var framework: String = "nitro-ui"
   /// Writes `state.json`. Tests replace it with one that throws, to see what happens when a save fails.
   var writeState: (Data, URL) throws -> Void = { data, url in try data.write(to: url, options: .atomic) }
+  /// Renames a folder `beginLaunch` is about to delete. Tests replace it with one that throws.
+  var renameFolder: (URL, URL) throws -> Void = { from, to in try FileManager.default.moveItem(at: from, to: to) }
   /// Runs `block` on the native store's thread and returns when it has run. The default runs it inline.
   var onStoreThread: (_ block: () -> Void) -> Void = { block in block() }
   /// Whether the binary holds `key` with this content. Called off the native store's thread by `fetchAssets`, and by
@@ -354,9 +356,9 @@ final class TorqStore {
     self.counted = counted
     if unavailable { return nil }
     if state.binaryKey != env.binaryKey {
-      try? FileManager.default.removeItem(at: updatesDirectory)
+      moveAside(updatesDirectory)
       // The files were verified against an older binary's contents.
-      try? FileManager.default.removeItem(at: assetsDirectory)
+      moveAside(assetsDirectory)
       state.current = nil
       state.previous = nil
       state.pending = nil
@@ -400,7 +402,17 @@ final class TorqStore {
     // An attempt that could not be written would not be seen by the next start, and an update that crashes would load
     // again every time. Do not run an unconfirmed update this process: run the confirmed one before it, or the
     // embedded bundle. Nothing is failed, since nothing was recorded.
-    if !save(), let current = state.current, !current.confirmed {
+    var saved = save()
+    let old = oldFolders()
+    if saved {
+      // After the save, so the deletes do not slow its flush.
+      removeInBackground(old)
+    } else if !old.isEmpty {
+      // A full disk cannot take the state until the old files are gone.
+      for folder in old { try? FileManager.default.removeItem(at: folder) }
+      saved = save()
+    }
+    if !saved, let current = state.current, !current.confirmed {
       if let previous = state.previous {
         state.current = CurrentBundle(id: previous.id, frameworkId: previous.frameworkId, confirmed: true, attempts: 0)
       } else {
@@ -1134,6 +1146,26 @@ final class TorqStore {
       let placed = record["placed"] as? [String: String]
     else { return nil }
     return Set(placed.values).union(["\(list).json"])
+  }
+
+  /// Puts a folder out of reach with one rename, so a launch does not wait for its files to be deleted one by one.
+  /// When the rename fails, it is deleted here.
+  private func moveAside(_ folder: URL) {
+    let old = env.directory.appendingPathComponent(".old-\(UUID().uuidString.lowercased())")
+    do { try env.renameFolder(folder, old) } catch { try? FileManager.default.removeItem(at: folder) }
+  }
+
+  /// What `moveAside` renamed, in this process or in one that died before it could delete it.
+  private func oldFolders() -> [URL] {
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: env.directory.path)) ?? []
+    return names.filter { $0.hasPrefix(".old-") }.map { env.directory.appendingPathComponent($0) }
+  }
+
+  private func removeInBackground(_ folders: [URL]) {
+    if folders.isEmpty { return }
+    DispatchQueue.global(qos: .utility).async {
+      for folder in folders { try? FileManager.default.removeItem(at: folder) }
+    }
   }
 
   /// `beginLaunch`: a download that was running when the last process ended left a temporary file, in the asset store or

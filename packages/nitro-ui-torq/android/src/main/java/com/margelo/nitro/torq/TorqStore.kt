@@ -39,6 +39,8 @@ class TorqEnvironment(
   val framework: String = "nitro-ui",
   /** Writes `state.json`. Tests replace it with one that throws an `IOException`, to see a failed save. */
   val writeState: (File, ByteArray) -> Unit = ::writeAtomicallyDefault,
+  /** Renames a folder `beginLaunch` is about to delete. Tests replace it with one that answers false. */
+  val renameFolder: (from: File, to: File) -> Boolean = { from, to -> from.renameTo(to) },
   /** Runs `block` on the native store's thread and returns when it has run. The default runs it inline. */
   val onStoreThread: (block: () -> Unit) -> Unit = { block -> block() },
   /**
@@ -440,9 +442,9 @@ class TorqStore(internal val env: TorqEnvironment) {
   fun beginLaunch(counted: Boolean = true): String? {
     this.counted = counted
     if (state.binaryKey != env.binaryKey) {
-      updatesDirectory.deleteRecursively()
+      moveAside(updatesDirectory)
       // The files were verified against an older binary's contents.
-      assetsDirectory.deleteRecursively()
+      moveAside(assetsDirectory)
       state.current = null
       state.previous = null
       state.pending = null
@@ -480,7 +482,17 @@ class TorqStore(internal val env: TorqEnvironment) {
     // An attempt that could not be written would not be seen by the next start, and an update that crashes would load
     // again every time. Do not run an unconfirmed update this process: run the confirmed one before it, or the
     // embedded bundle. Nothing is failed, since nothing was recorded.
-    if (!save() && state.current?.confirmed == false) {
+    var saved = save()
+    val old = oldFolders()
+    if (saved) {
+      // After the save, so the deletes do not slow its flush.
+      removeInBackground(old)
+    } else if (old.isNotEmpty()) {
+      // A full disk cannot take the state until the old files are gone.
+      old.forEach { it.deleteRecursively() }
+      saved = save()
+    }
+    if (!saved && state.current?.confirmed == false) {
       val previous = state.previous
       state.current = if (previous != null) CurrentBundle(previous.id, previous.frameworkId, confirmed = true, attempts = 0) else null
       state.previous = null
@@ -1249,6 +1261,22 @@ class TorqStore(internal val env: TorqEnvironment) {
     } catch (_: Exception) {
       null
     }
+  }
+
+  /**
+   * Puts a folder out of reach with one rename, so a launch does not wait for its files to be deleted one by one. When
+   * the rename fails, it is deleted here.
+   */
+  private fun moveAside(folder: File) {
+    if (!env.renameFolder(folder, File(env.directory, ".old-${UUID.randomUUID()}"))) folder.deleteRecursively()
+  }
+
+  /** What `moveAside` renamed, in this process or in one that died before it could delete it. */
+  private fun oldFolders(): List<File> = env.directory.listFiles().orEmpty().filter { it.name.startsWith(".old-") }
+
+  private fun removeInBackground(folders: List<File>) {
+    if (folders.isEmpty()) return
+    Thread({ folders.forEach { it.deleteRecursively() } }, "torq-cleanup").apply { priority = Thread.MIN_PRIORITY }.start()
   }
 
   /**

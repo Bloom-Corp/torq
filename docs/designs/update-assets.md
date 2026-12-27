@@ -661,6 +661,7 @@ class TorqFetched(val status: Int, val next: () -> ByteArray?, val close: () -> 
 torq/assets/<sha256>.json             an asset list, as downloaded
 torq/assets/<sha256>.<ext>            an asset file; <ext> is its key's extension, lowercased
 torq/assets/.tmp-<uuid>               a download in progress
+torq/.old-<uuid>/                     a replaced binary's updates/ or assets/, being deleted
 torq/updates/<id>/main.hbc            as today
 torq/updates/<id>/.torq-assets.json   the placement record: { "v": 1, "list": "<sha256>",
                                       "placed": { "<key>": "<sha256>.<ext>", ... } }, the keys taken from the update
@@ -848,6 +849,9 @@ In `markHealthy`, where `removeUnusedUpdates` runs today, on the native store's 
 
 `beginLaunch` deletes temporary files. It runs when the process loads its bundle, before any download can start in that
 process. A new binary (`beginLaunch` sees a new `binaryKey`) already deletes `updates/`; it now deletes `assets/` too.
+Both are renamed to `.old-<uuid>` first, or deleted at once if the rename fails. After the state is saved, `.old-*`
+folders are deleted in the background, including ones an earlier process left. If the save fails, they are deleted at
+once and the state is saved again, so a full disk gets their space back.
 
 #### What JavaScript reads back
 
