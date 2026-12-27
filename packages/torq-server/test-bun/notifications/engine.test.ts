@@ -1,6 +1,20 @@
 import { describe, expect, test } from 'bun:test'
 import { tempDir } from '../helpers'
-import { deliveryOf, pushableInstall, rawDb, row, sendAndSettle, startPush, testPush, uploadApns } from './helpers'
+import {
+  deliveryOf,
+  newInstallId,
+  pushableInstall,
+  pushWorkflow,
+  rawDb,
+  register,
+  row,
+  sendAndSettle,
+  startPush,
+  testPush,
+  triggerWorkflow,
+  uploadApns,
+  workflowOf,
+} from './helpers'
 
 const until = async (check: () => Promise<boolean>, ms = 3000) => {
   const end = Date.now() + ms
@@ -111,6 +125,42 @@ describe('the engine', () => {
     const id = await testPush(run.server, installId)
     expect(await until(async () => (await deliveryOf(run.server, id, installId))?.status === 'sent')).toBe(true)
     expect((await row(run.server, 'SELECT status FROM notify_messages WHERE id = ?', id))?.status).toBe('sent')
+  })
+
+  test('launches left after a batch are written by the slices that follow, then the engine sleeps', async () => {
+    let slices = 0
+    // Its own hooks replace the helper's, so the long slice budget is set here too.
+    const run = await startPush({
+      timer: true,
+      engine: { beforeCommit: () => void slices++, sliceBudgetMs: 60_000 },
+    })
+    const ids = Array.from({ length: 1000 }, newInstallId)
+    for (const installId of ids) await register(run.server, installId)
+    await pushWorkflow(run.server, workflowOf([{ type: 'push', title: 'Shipped', body: 'On its way' }]))
+    // Launches do not wake the idle engine, so all of them wait in memory for the one wake below.
+    for (const installId of ids) {
+      run.server.env.NOTIFY_LAUNCH?.({
+        appId: 'shop',
+        platform: 'ios',
+        channel: 'beta',
+        installId,
+        binaryVersion: '2.4.0/45',
+        frameworkId: 'a'.repeat(64),
+        currentUpdateId: null,
+        failedUpdateIds: [],
+        events: [],
+      })
+    }
+    const written = async () =>
+      (await row(run.server, "SELECT COUNT(*) AS n FROM notify_installs WHERE channel = 'beta'"))?.n
+    expect(await written()).toBe(0)
+    const before = slices
+    // A trigger wakes the engine. Its recipient has no install, so it adds no work of its own.
+    await triggerWorkflow(run.server, 'order-shipped', { recipients: ['nobody'] })
+    expect(await until(async () => (await written()) === 1000)).toBe(true)
+    await Bun.sleep(100)
+    // Five batches of 200, and no slice once nothing is left.
+    expect(slices - before).toBe(5)
   })
 
   test('stop writes the answers that are still in memory and closes the sessions', async () => {
