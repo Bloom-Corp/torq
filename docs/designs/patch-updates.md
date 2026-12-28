@@ -615,7 +615,7 @@ A release published by an old CLI has the old banner, so a small fix's patch fro
 | D1 writes per device | as today | The same: a device's `downloaded` event updates one row either way |
 | Worker CPU per launch | as today | One small JSON parse (estimate: well under 0.1 ms) |
 | R2 reads per download | 2 | 2 |
-| R2 writes per publish and platform | 3 (bundle, gzip copy, source map) and new assets | Up to 5 more; 8 with PR 5 |
+| R2 writes per publish and platform | About 9 for 3 MB (bundle, 6 gzip pieces and the copy, source map) and new assets | Up to 5 more; 8 with PR 5 |
 | D1 per publish and platform | as today | 2 rows read and 1 written per patch, and one more read of the counts |
 | Requests per publish and platform | as today | Up to 5 base downloads and 5 patch uploads more |
 | Rows in `stats` | as today | Up to 11 more per release and day, one for each reason seen |
