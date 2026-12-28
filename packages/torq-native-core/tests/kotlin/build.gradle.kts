@@ -26,6 +26,10 @@ sourceSets {
 
 tasks.test {
   useJUnit()
+  // When a body is closed early, a desktop JVM can wait up to 5 seconds for the rest of it, to reuse the connection.
+  // `close()` then waits too, and a deadline test fails now and then. 0 turns that off. A phone's HTTP client is another
+  // one, so this changes only the tests.
+  systemProperty("http.KeepAlive.remainingData", "0")
   // The vectors live next to the module, shared with the Swift tests.
   systemProperty("torq.vectors", layout.projectDirectory.dir("../vectors").asFile.absolutePath)
   systemProperty("torq.signingVectors", layout.projectDirectory.dir("../../../torq-protocol/test/vectors/signing.json").asFile.absolutePath)
