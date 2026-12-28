@@ -83,6 +83,12 @@ A file that fails its hash twice in a row is a `hash` failure like a bad bundle.
 
 A bundle is written to a temporary file in `updates/` as it downloads, hashed as it is written, and renamed into place only after every check passes, so a crash or power loss while staging never leaves a half-written update. A download that passes its signed size is stopped and deleted. Both platforms flush the file to disk before the rename, and the next process deletes a temporary file a killed one left. A non-2xx answer from the bundle download counts as a network error: nothing is staged.
 
+### How long a download may take
+
+The launch request gets 10 seconds. The bundle gets 10 minutes, and stops after 30 seconds without data, so a slow link finishes and a dead one does not hang. An asset file stops after 30 seconds without data too. `waitOnLaunch` still holds your app for at most its own time, and the download carries on behind it.
+
+An Android build made with an older SDK cannot stop a silent download by itself, so there the bundle gets 60 seconds in all, enough for a 3 MB bundle at 0.5 Mbps. The same is true of a build old enough to download the bundle with `fetch`, on either platform.
+
 ### Files in an update
 
 A release can ship files, such as images and fonts, beside its bytecode. Its manifest then names an asset list in `assets`: a stored object that gives each file's key (its path in the bundle), SHA-256, size and where it comes from, the update or the binary the app was built with. The signature covers the list's hash, so the signature covers every file.

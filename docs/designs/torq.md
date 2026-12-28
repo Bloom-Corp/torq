@@ -1527,6 +1527,9 @@ fails a check is deleted, and a staged one is renamed into `updates/<id>/main.hb
 answers and uses the same steps, so an id that is already `failed` is `failed_before` whatever its bytes are. It is the
 fallback for a binary whose native module has no `downloadUpdate`. `downloadUpdate` answers `''`, `same`, `missing` (a
 404), `server:<status>`, `network` (any read error, and the deadline), `storage`, `hash` and the other reasons above.
+The bundle's deadline is 600 seconds, and the request stops after 30 seconds without data (15 to connect on
+Android). On an Android binary without that idle limit, and on the `fetch` path, the whole download gets 60 seconds
+(hardening-0.5.md, change 1b).
 
 If every check passes but writing the file fails, it returns `write_failed`.
 That is not a reason in the list above: it changes no state, queues no event and
@@ -2009,7 +2012,8 @@ A static Nitro class, the same form as `nitro-ui-dev`'s `DevBundles`
 
 ```text
 static getState(): string                      // state.json plus native config, as JSON; the config
-                                                // includes signedAnswers and statementSeq
+                                                // includes signedAnswers and statementSeq, and on Android
+                                                // downloadIdleLimit (hardening-0.5.md, change 1b)
 static markHealthy(ranUpdateId: string | undefined, frameworkId: string): void
 static reportFailure(reason: string): void
 static rejectUpdate(manifest: string, reason: string): void

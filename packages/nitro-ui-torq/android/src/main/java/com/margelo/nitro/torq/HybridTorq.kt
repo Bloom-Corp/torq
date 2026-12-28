@@ -78,6 +78,9 @@ internal object TorqRuntime {
 /** The asset download blocks its thread, so it runs here, never on JavaScript's thread (the main thread). */
 private val assetsExecutor = Executors.newSingleThreadExecutor { task -> Thread(task, "torq-assets").apply { isDaemon = true } }
 
+/** The launch request's own thread, so a download in progress does not hold a check back. */
+private val launchExecutor = Executors.newSingleThreadExecutor { task -> Thread(task, "torq-launch").apply { isDaemon = true } }
+
 // JSRuntime runs JavaScript on the main thread, so Nitro calls these synchronous methods there.
 class HybridTorq : HybridTorqSpec() {
   companion object : HybridTorqSpec.Companion {
@@ -141,7 +144,7 @@ class HybridTorq : HybridTorqSpec() {
     override fun fetchLaunch(url: String, body: String, deadlineMs: Double): Promise<String> {
       val promise = Promise<String>()
       val store = TorqRuntime.store
-      assetsExecutor.execute {
+      launchExecutor.execute {
         try {
           promise.resolve(
             if (store == null) """{"error":"network"}""" else TorqAssets.fetchLaunch(store.env, url, body, TorqAssets.deadline(deadlineMs))
