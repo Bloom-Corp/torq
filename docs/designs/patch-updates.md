@@ -1,14 +1,16 @@
 # Patch updates: send only what changed
 
 *   **Author:** Chakravarthi Chintapatla
-*   **Status:** Proposed. The owner has not approved it, and no product code exists.
+*   **Status:** Approved to build (the owner, 2026-12-28), and not built yet. The owner approved the feature and did
+    not answer Open Questions 2 to 5 one by one, so the build uses their proposed answers. Each can still be changed.
 *   **Date:** 2026-12-28
-*   **Depends on:** two changes being built now, which should ship first: gzip copies of bundles
-    (branch `server/gzip-bundles`) and the longer bundle download limit (branch `client/bundle-download-limit`).
-*   **Would amend, once approved:** [torq.md](torq.md) (Alternative L, Future Improvements, Publish pipeline step 7,
-    Public endpoints, Admin endpoints, D1 schema, Native verification, JavaScript), [react-native.md](react-native.md)
-    and [error-reports.md](error-reports.md) (the banner line), [update-assets.md](update-assets.md) (what its upload
-    route stores), and, with PR 5, [binary-registration.md](binary-registration.md) (what `register` uploads) and
+*   **Depends on:** gzip copies of bundles (#395) and the longer bundle download limit (#398). Both merge before the
+    parts that need them, but this work does not wait for them to be released.
+*   **Will amend, as each part is built:** [torq.md](torq.md) (Alternative L, Future Improvements, Publish pipeline step
+    7, Public endpoints, Admin endpoints, D1 schema, Native verification, JavaScript),
+    [react-native.md](react-native.md) and [error-reports.md](error-reports.md) (the banner line),
+    [update-assets.md](update-assets.md) (what its upload route stores), and, with PR 5,
+    [binary-registration.md](binary-registration.md) (what `register` uploads) and
     [move-to-docker.md](move-to-docker.md) (one more kind of R2 key). AGENTS.md "Rules that protect users" does not
     change: a device still runs a bundle only after every check it makes today.
 
@@ -104,11 +106,11 @@ are often small (one measured at 55 KB, 30 KB with gzip), and those gain nothing
 
 ## Open Questions
 
-The plan below uses the proposed answers. The owner's review of this document settles 1 to 5. A different answer
-changes only the parts named here.
+The owner settled 1 on 2026-12-28. The plan below uses the proposed answers to 2 to 5, which the owner can still
+change. A different answer changes only the parts named here.
 
-1.  **Is it worth building at all, after gzip?** Proposed: decide once gzip copies are live. The table above gives the
-    gain. If the answer is no, stop before PR 1.
+1.  **Is it worth building at all, after gzip?** Yes (the owner, 2026-12-28), without waiting for gzip copies to be
+    live.
 2.  **Do we leave the compile base out?** Proposed: yes. If the owner wants it, it needs its own design (section 2).
 3.  **Do new installs get patches too?** Proposed: yes, in two halves. The device half ships in PR 4, because a store
     build without it can never get it. The server and CLI half is PR 5, which starts when PR 4 has run for two weeks
@@ -825,7 +827,8 @@ needs a store build, and a device that is in the middle of a patch finishes it.
 Each PR is green alone. The first version is PRs 1 to 4, and devices use patches only after PRs 1, 2 and 4. Edits to
 `torq-native-core` are followed by `bun run sync-core`, which rewrites the copies in the two SDKs.
 
-**Before PR 1:** the gzip and download-limit changes are merged and released, and the owner still wants this.
+**Order:** the PRs are stacked on the gzip change (#395), and PR 4 also needs the download limit (#398). Nothing here
+waits for a release of either. The two gates stay: PR 4 does not merge before the phone test, and PR 5 waits two weeks.
 
 ### PR 1 `server/patch-offers`: protocol, server and kill switch
 
@@ -951,7 +954,6 @@ It starts when PR 4's release has run for two weeks within the limits below. Dev
 
 ## What would make us stop
 
-*   **Before PR 1:** after gzip ships, nobody misses anything. Then this document stays as a record.
 *   **After PR 2:** on two real apps, the patch from the previous release is usually over half of the gzip size.
 *   **At PR 4:** decoding 3 MB takes over 1 s of CPU on the old Android phone, and neither tuning nor Alternative F
     fixes it. Patches could still ship on iOS alone; the owner decides.
