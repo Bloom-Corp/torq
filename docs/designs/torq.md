@@ -2348,6 +2348,9 @@ Amended by [error-reports.md](error-reports.md): numeric frames are accepted; up
 Amended by [update-assets.md](update-assets.md): asset dedup is adopted at the file level; the SQLite store and
 file-level diffs stay rejected.
 
+Proposed amendment, not adopted: [patch-updates.md](patch-updates.md) proposes byte patches between two bundles, which
+are not the file-level diffs rejected here. Until the owner approves it, devices always download the whole bundle.
+
 The prior-art audit (`.egm/research/prior-art-audit.md`) looked at EAS Update,
 hot-updater, CodePush, Pushy, Shorebird and Capgo. These ideas were rejected:
 
@@ -2493,6 +2496,9 @@ and the shared device code (`torq-native-core`); the device proof is run by hand
 
 Amended by [update-assets.md](update-assets.md): "Ship new images and fonts in updates" is done, except NitroUI images.
 
+Proposed amendment, not adopted: [patch-updates.md](patch-updates.md) is the design for "Hermes-aware byte patches
+built by the CLI". Nothing of it is built.
+
 See also [labels-check-reports.md](labels-check-reports.md), which adds `torq binaries register` to close `--check`'s first-release gap.
 
 *   Ship new images and fonts in updates (`ImageLoader` with `ArrayBuffer`
@@ -2529,6 +2535,7 @@ See also [labels-check-reports.md](labels-check-reports.md), which adds `torq bi
     *   Bundles from a custom-domain R2 bucket, optionally gzip (Cloudflare R2
         public buckets).
     *   Hermes-aware byte patches built by the CLI (Pushy, EAS bundle diffing).
+        Proposed, not adopted: [patch-updates.md](patch-updates.md).
     *   `torq promote` and group labels (EAS update groups).
     *   Apply a pending update on resume after a background threshold
         (CodePush).
