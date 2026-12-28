@@ -351,8 +351,12 @@ All tables carry `app_id`. A recipient is written `u:<user id>` or `i:<install i
     `provisional`/`undetermined`), `locale`, `timezone`, `channel`, `binary_version`, `binary_key` (the version's parts
     zero-padded, so ranges sort as text), `update_id`, `created_at`, `updated_at`, `last_launch_day`, `token_error`
     (last provider refusal). Unique index on `(provider, device_token)`: when a token registers under a new install id
-    (a reinstall), the old row is deleted and its user unbound. Indexes on `(app_id, user_id)` and
-    `(app_id, channel, binary_key)`. `secret_used_at`: the first call made with the install secret (section 2, recovery).
+    (a reinstall), the old row is deleted and its user unbound. Indexes on `(app_id, user_id)`,
+    `(app_id, channel, binary_key)` and, since `0026_notify_indexes.sql`, `(app_id, install_id)`. An audience is
+    resolved, and installs are listed, by walking the last one in id order. A channel (with its binary range, if any)
+    that holds fewer than 5,000 installs is read through `(app_id, channel, binary_key)` and sorted instead, and one
+    user's installs through `(app_id, user_id)`. `secret_used_at`: the first call made with the install secret
+    (section 2, recovery).
 *   **`notify_install_failures`**: `(install_id, update_id)` PK, `reported_at`. The updates each install's launches
     reported as failed (at most 20 per install, oldest dropped). Index `(update_id)` serves `rolledBack` audiences.
 *   **`notify_users`**: `(app_id, user_id)` PK, `timezone`, `locale`, `properties` (JSON, at most 4 KB, readable in
@@ -392,8 +396,9 @@ All tables carry `app_id`. A recipient is written `u:<user id>` or `i:<install i
     (JSON, the runs counted, so a re-run step does not count twice).
 *   **`notify_messages`**: `id` (PK, ULID), `run_id`, `app_id`, `workflow_key`, `channel` (`push`/`inbox`),
     `recipient`, `status`, `reason`, `title`, `body`, `url`, `data` (JSON, at most 4 KB), `seen_at`, `read_at`,
-    `archived_at`, `interacted_at`, `created_at`, `updated_at`. Index `(app_id, recipient, channel, created_at)`.
-    Deliveries are deleted with their message.
+    `archived_at`, `interacted_at`, `created_at`, `updated_at`. Index `(app_id, recipient, channel, created_at)` for
+    one recipient's inbox and log, and since `0026`, `(app_id, created_at, id)` for the log of the whole app, newest
+    first. Deliveries are deleted with their message.
 *   **`notify_deliveries`**: `(message_id, install_id)` PK, `provider`, `status`, `reason`, `provider_id` (the
     `apns-id` or FCM message name), `attempts`, `next_at`, `sent_at`. A message's status is the first of its
     deliveries' statuses in this order: `sent`, `sending`, `delivery_attempted`, `queued`, `bounced`, `undelivered`;

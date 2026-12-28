@@ -116,14 +116,35 @@ function filterOf(audience: NotifyAudience, alias: string): { sql: string; binds
   return { sql: where.length === 0 ? '' : ` AND ${where.join(' AND ')}`, binds }
 }
 
+/**
+ * A channel, with the binary range if there is one, that holds fewer installs than this is read through its own index
+ * and sorted. A walk in install-id order would pass most of the app's installs to fill one chunk.
+ */
+export const SPARSE_CHANNEL = 10 * AUDIENCE_CHUNK
+
+/** The index one chunk reads its installs from. Both give the same rows in the same order. */
+function chunkIndex(db: Database, appId: string, { channel, binary }: NotifyAudience): string {
+  if (channel === undefined) return 'notify_installs_app'
+  const { sql, binds } = filterOf(binary === undefined ? { channel } : { channel, binary }, 'i')
+  const row = db
+    .query(
+      `SELECT COUNT(*) AS n FROM (SELECT 1 FROM notify_installs i INDEXED BY notify_installs_release
+       WHERE i.app_id = ?${sql} LIMIT ${SPARSE_CHANNEL})`,
+    )
+    .get(appId, ...binds) as { n: number }
+  return row.n < SPARSE_CHANNEL ? 'notify_installs_release' : 'notify_installs_app'
+}
+
 /** `POST …/audience/count`: the matched installs and the recipients they make. */
 export function countAudience(db: Database, appId: string, audience: NotifyAudience) {
   const { sql, binds } = filterOf(audience, 'i')
+  // With no channel to narrow by, the user's index counts fastest.
+  const index = audience.channel === undefined ? ' INDEXED BY notify_installs_user' : ''
   // Each matched user is one recipient, and so is each matched install with no user.
   const row = db
     .query(
       `SELECT COUNT(*) AS installs, COUNT(DISTINCT i.user_id) + COUNT(*) - COUNT(i.user_id) AS recipients
-       FROM notify_installs i WHERE i.app_id = ?${sql}`,
+       FROM notify_installs i${index} WHERE i.app_id = ?${sql}`,
     )
     .get(appId, ...binds) as { installs: number; recipients: number }
   return { recipients: row.recipients, installs: row.installs }
@@ -150,7 +171,8 @@ function chunkOf(db: Database, appId: string, audience: NotifyAudience, cursor: 
       `SELECT i.install_id, i.user_id,
          (i.user_id IS NULL OR NOT EXISTS (SELECT 1 FROM ${USER_INSTALLS} WHERE j.app_id = i.app_id
            AND j.user_id = i.user_id AND j.install_id < i.install_id${inner.sql})) AS first
-       FROM notify_installs i WHERE i.app_id = ? AND i.install_id > ?${outer.sql} ORDER BY i.install_id LIMIT ?`,
+       FROM notify_installs i INDEXED BY ${chunkIndex(db, appId, audience)}
+       WHERE i.app_id = ? AND i.install_id > ?${outer.sql} ORDER BY i.install_id LIMIT ?`,
     )
     .all(...inner.binds, appId, cursor ?? '', ...outer.binds, limit) as Chunk[]
 }

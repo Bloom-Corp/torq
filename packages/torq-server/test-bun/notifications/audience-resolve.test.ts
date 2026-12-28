@@ -5,7 +5,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, test } from 'bun:test'
 import type { NotifyAudience } from 'torq-protocol'
-import { countAudience, resolveAudiences } from '../../src/notifications/audience'
+import { countAudience, resolveAudiences, SPARSE_CHANNEL } from '../../src/notifications/audience'
 import { binaryKey } from '../../src/notifications/installs'
 import { MIGRATIONS } from '../helpers'
 
@@ -140,7 +140,69 @@ describe('audience counts and runs', () => {
   })
 })
 
+/** The distinct plans of the chunk query's walk over the installs, for one trigger resolved to its end. */
+function walkPlans(db: Database, audience: NotifyAudience): string[] {
+  const statements = new Set<string>()
+  const query = db.query.bind(db)
+  Object.assign(db, {
+    query: (sql: string) => {
+      statements.add(sql)
+      return query(sql)
+    },
+  })
+  resolve(db, audience, 500)
+  Object.assign(db, { query })
+  return [...statements]
+    .filter((sql) => sql.includes('notify_installs j') && sql.includes('AS first'))
+    .flatMap((sql) => {
+      const binds = Array<string>(sql.split('?').length - 1).fill('x')
+      return (query(`EXPLAIN QUERY PLAN ${sql}`).all(...binds) as { detail: string }[]).map((step) => step.detail)
+    })
+    .filter((step) => /^(SEARCH|SCAN) i\b|TEMP B-TREE/.test(step))
+}
+
+describe('the index an audience is read from', () => {
+  // Enough installs that the production channel holds more than SPARSE_CHANNEL of them, and beta fewer.
+  const db = migrated()
+  const installs = seed(db, generator(9), SPARSE_CHANNEL * 3)
+  const inOrder = ['SEARCH i USING INDEX notify_installs_app (app_id=? AND install_id>?)']
+
+  test.each([{}, { platform: 'ios' }, { channel: 'production' }] as NotifyAudience[])(
+    '%o walks the installs in id order, with no sort',
+    (audience) => {
+      expect(walkPlans(db, audience)).toEqual(inOrder)
+    },
+  )
+
+  test.each([{ channel: 'beta' }, { channel: 'production', binary: '<1.0.0' }] as NotifyAudience[])(
+    '%o reads only the installs of its channel',
+    (audience) => {
+      const [first] = walkPlans(db, audience)
+      expect(first).toStartWith('SEARCH i USING INDEX notify_installs_release (app_id=? AND channel=?')
+    },
+  )
+
+  // The production channel, whole and with a binary range.
+  test.each(AUDIENCES.slice(1, 3))('%o over a large channel matches a brute-force count', (audience, matches) => {
+    const expected = bruteForce(installs, matches)
+    const resolved = resolve(db, audience, 500)
+    expect(resolved.written).toBe(expected.recipients.size)
+    expect(resolved.runs).toEqual(expected.recipients)
+  })
+})
+
 describe('audience query plans', () => {
+  test('a count with no channel reads the installs through the user index', () => {
+    const db = migrated()
+    const statements: string[] = []
+    const query = db.query.bind(db)
+    Object.assign(db, { query: (sql: string) => (statements.push(sql), query(sql)) })
+    countAudience(db, 'shop', { platform: 'ios' })
+    const steps = query(`EXPLAIN QUERY PLAN ${statements[0]}`).all('x', 'x') as { detail: string }[]
+    expect(steps.map((step) => step.detail)).toContain('SEARCH i USING INDEX notify_installs_user (app_id=?)')
+    db.close()
+  })
+
   // With a channel filter SQLite would look a user's installs up through the channel, which reads the whole channel
   // once for each matched install. These plans keep counting and resolving from growing with its square.
   const filtered: NotifyAudience[] = [

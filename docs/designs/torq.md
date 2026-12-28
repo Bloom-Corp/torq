@@ -866,6 +866,10 @@ Hermes bytecode version the first device to report one sent at launch. Launches 
 `bytecode_version`, which only `torq binaries register` writes and on which `torq publish` refuses. The console's
 binary rows give it as `reportedBytecodeVersion`.
 
+`0026` adds two indexes on the notification tables and nothing else ([notifications.md](notifications.md), section 1):
+`notify_installs (app_id, install_id)` and `notify_messages (app_id, created_at, id)`. Those tables are empty on
+Cloudflare. A Docker server builds both at its first start after the upgrade, after the usual copy of the database.
+
 `0015` adds `source_maps` and nothing else (error-reports.md, "D1 schema"): `release_id` (TEXT, the primary key),
 `sha256` and `bytes` (of the stored gzip map), `uploaded_at` and `uploaded_by`. The map is the R2 object
 `maps/<release id>/<sha256>`, which only the console Worker reads. The table has no foreign key to `releases`, because

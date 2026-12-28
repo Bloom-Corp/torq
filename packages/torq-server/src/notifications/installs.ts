@@ -418,12 +418,14 @@ export function listInstalls(
     where.push('install_id > ?')
     binds.push(filter.cursor)
   }
+  // Without the pin SQLite walks all the app's installs in id order to find one user's, to spare a sort.
+  const index = filter.user !== null && filter.install === null ? ' INDEXED BY notify_installs_user' : ''
   const rows = db
     .query(
       `SELECT install_id, platform, framework, sdk_version, provider, device_token IS NOT NULL AS device_token,
          token_kind, apns_environment, user_id, permission, locale, timezone, channel, binary_version, update_id,
          created_at, updated_at, last_launch_day, token_error
-       FROM notify_installs WHERE ${where.join(' AND ')} ORDER BY install_id LIMIT ${PAGE + 1}`,
+       FROM notify_installs${index} WHERE ${where.join(' AND ')} ORDER BY install_id LIMIT ${PAGE + 1}`,
     )
     .all(...binds) as unknown as (Omit<ListRow, 'device_token'> & { device_token: number })[]
   const page = rows.slice(0, PAGE)
