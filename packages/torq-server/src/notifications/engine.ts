@@ -1024,7 +1024,8 @@ export function createEngine(deps: EngineDeps): Engine {
       result = {
         jobs: picked.jobs,
         events,
-        more: more || picked.more || (room > 0 && events.length === room),
+        // Launches still waiting are work too: without this the next batch would wait out the idle sleep.
+        more: more || picked.more || (room > 0 && events.length === room) || state.launches.size > 0,
         answered: answers.length,
         eventsAnswered: eventAnswers.length,
         retained,
