@@ -1,8 +1,8 @@
 # Patch updates: send only what changed
 
 *   **Author:** Chakravarthi Chintapatla
-*   **Status:** Approved to build (the owner, 2026-12-28), and not built yet. The owner approved the feature and did
-    not answer Open Questions 2 to 5 one by one, so the build uses their proposed answers. Each can still be changed.
+*   **Status:** Approved to build (the owner, 2026-12-28). PR 1 is #399 and PR 2 is #400, both open and not merged. The
+    owner approved the feature and did not answer Open Questions 2 to 5 one by one, so the build uses their proposed answers. Each can still be changed.
 *   **Date:** 2026-12-28
 *   **Depends on:** gzip copies of bundles (#395) and the longer bundle download limit (#398). Both merge before the
     parts that need them, but this work does not wait for them to be released.
@@ -395,9 +395,11 @@ channel. PR 5 makes them upload the bundle as well.
 **When.** Publish makes the patches after every platform's assets and manifests are stored and signed, and before it
 creates the first release. A fix must never wait long for a patch, so there are limits:
 
-*   60 s for all platforms together, and 20 s for one request.
+*   60 s for all platforms together, 20 s for one request and 20 s for one diff. A diff has its own limit because
+    bsdiff's search is quadratic on two files that end in the same long run of bytes.
 *   Diffs run one at a time in a child process, which publish can end. It takes the bases in the order of section 3,
-    one platform after the other in turn.
+    one platform after the other in turn. A child that a signal from elsewhere killed is started once more: Bun 1.4.5
+    sometimes crashes as it starts.
 *   When the time runs out, or a step fails, publish prints a note and goes on with the patches it has.
 *   Before it uploads a patch, publish applies it and compares the result with the target.
 
@@ -459,8 +461,9 @@ So D1 returns only the matching entry, not up to 20 lists. When the chosen relea
 ```
 
 Tried in Bun's SQLite, not in D1: the query keeps its index, bad JSON gives null, and 20 rows with eight entries each
-took about 18 µs more. A version with a quote or a backslash in it finds nothing. An unreadable entry means no patch,
-never an error.
+took about 18 µs more. A version with a quote, a backslash or a control character has no key and is never put in the
+path: some of those make SQLite fail the whole query with "bad JSON path". An unreadable entry means no patch, never an
+error.
 
 There is no address in the offer. The device builds it from the server address inside the store build and the hash, as
 it does for assets, so an answer cannot send it to another host.
@@ -623,8 +626,9 @@ A release published by an old CLI has the old banner, so a small fix's patch fro
 R2's free plan has 1,000,000 writes a month and D1's 100,000 written rows a day.
 
 A publish of a 3 MB bundle takes about 5 to 15 s longer per platform (estimate: five diffs of 0.5 to 1.4 s, five
-downloads and five uploads). At 16 MB a diff takes about 7 s and 550 MB (estimate), so the 60 s may end before the fifth
-patch.
+downloads and five uploads). Measured with PR 2, on a Mac with 50 ms a request: 5 to 12 s for one platform and 12 to
+15 s for two. At 16 MB a diff takes about 8 s and 500 MB (estimate, from 7 to 8 s and 440 MB at 14 MB), so the 60 s may
+end before the last patches.
 
 **The device:**
 
@@ -665,7 +669,8 @@ tried for that release, in this check or an earlier one:
 
 The first check that fails gives the reason. All but the first two mean that the full bundle was used. The reason stays
 in `state.json` until the release is staged, so it is not lost when the full download fails as well. The server adds
-these to the reasons it knows; an older server counts them as `other`.
+these to the reasons it knows, on `downloaded` events only, so a forged launch cannot add rows for the other event
+types. An older server counts them as `other`.
 
 Every place that counts downloads adds up all reasons, so failure rates, checks, ramps and experiments do not change. A
 release's page and `torq insights` get one line:
@@ -776,7 +781,7 @@ needs a store build, and a device that is in the middle of a patch finishes it.
 | The decoder ends the app | The note in `state.json`: once per release, then the full bundle. `patch:died` shows it |
 | Decoding is slow on old Android phones | Measured before PR 4 merges, with a limit; 15 s at run time |
 | A real app's patches are larger than these | PR 2 shows real sizes before any device uses a patch |
-| Publish hangs or gets slow | 60 s in all, 20 s per request, and a child process that can be ended |
+| Publish hangs or gets slow | 60 s in all, 20 s per request and per diff, and a child process that can be ended |
 | The new banner breaks a tool that reads the old one | Only tests and generators here do. PR 2 lists them |
 | More code on the update path | The full download is unchanged and always there |
 | Patches fail for many devices and cost them data | Section 11 shows it. Section 12 turns it off |
@@ -784,7 +789,7 @@ needs a store build, and a device that is in the middle of a patch finishes it.
 ## Non-Functional Requirements
 
 ### Performance and scalability
-*   No new request, D1 read or D1 write on a launch. `worker.js` grows by at most 1 KB.
+*   No new request, D1 read or D1 write on a launch. `worker.js` grew by 1.3 KB in PR 1, 1 KB of it new budget.
 *   Decode limits on the oldest Android phone we can get: at most 1 s of CPU for a 3 MB bundle, on the first run after
     the app starts, and at most 2 MB of extra memory. The device's size limit is the largest bundle that takes at most
     5 s there.
