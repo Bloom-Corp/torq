@@ -1,8 +1,10 @@
 # Patch updates: send only what changed
 
 *   **Author:** Chakravarthi Chintapatla
-*   **Status:** Approved to build (the owner, 2026-12-28). PR 1 is #399 and PR 2 is #400, both open and not merged. The
-    owner approved the feature and did not answer Open Questions 2 to 5 one by one, so the build uses their proposed answers. Each can still be changed.
+*   **Status:** Approved to build (the owner, 2026-12-28). PRs 1 to 4 are built and open, and none is merged: #399, #400,
+    #401 and a draft for the devices, which waits for the phone test (PR 4, "Gate"). PR 5 is not built. The owner
+    approved the feature and did not answer Open Questions 2 to 5 one by one, so the build uses their proposed answers.
+    Each can still be changed.
 *   **Date:** 2026-12-28
 *   **Depends on:** gzip copies of bundles (#395) and the longer bundle download limit (#398). Both merge before the
     parts that need them, but this work does not wait for them to be released.
@@ -524,7 +526,8 @@ the next check finds the note and goes straight to the full bundle. The bundle t
 bad network it might work the second time, but then the full bundle, in the same check, usually fails too, and the next
 check takes the full bundle. That is a cost of up to 1.2 MB once, for a rule with no counter and no way to loop.
 
-**Time.** The attempt has 15 s in all, for the network and the decoder. It is a constant in the native code. The full
+**Time.** The attempt has 15 s in all, for the network and the decoder. It is a constant in the native code. On Android
+the patch's request runs on its own thread, because a blocked read could otherwise hold the attempt past the limit. The full
 download then has the rest of its own limit (600 s, with 30 s without data, on the download-limit branch). With
 `waitOnLaunch`, whose cap is 10 s, a patch that stalls can use up the whole wait. The app then starts on the code it
 has, and the release runs one launch later, although the full bundle alone might have arrived in time. This can happen
@@ -638,6 +641,8 @@ end before the last patches.
 | Kotlin, on a desktop JVM | 12 to 38 ms, first run 21 to 50 ms | 46 ms | 85 ms | Not known |
 | Kotlin, with the JVM's compiler off | 0.4 to 0.6 s | 1.5 s | 2.8 s | |
 
+*   The decoders that ship, measured with PR 4 on a Mac, first run in a process: Swift 12 ms for 3 MB and 80 ms for
+    14 MB; Kotlin on a desktop JVM 24 to 37 ms and 73 to 200 ms, depending on the load.
 *   A phone that has not compiled the code yet may behave like the last row, or worse. An earlier run of that row, on a
     busy Mac, took up to 2.1 s for 3 MB. This is the largest unknown in the design, and PR 4 has a gate for it.
 *   Hashing the 3 MB base takes 1.3 to 1.9 ms on a Mac, and 10 to 50 ms on an old phone (estimate).
@@ -662,9 +667,9 @@ tried for that release, in this check or an earlier one:
 | `patch:transfer` | The body was not the offered patch: another size or SHA-256 |
 | `patch:format` | The offered size is outside the limits, or the patch broke a rule of section 1 |
 | `patch:hash` | It rebuilt something else than the signed bundle |
-| `patch:storage` | The note or a temporary file could not be written |
+| `patch:storage` | The note, a temporary file or the rebuilt bundle could not be written |
 | `patch:time` | The 15 s ran out |
-| `patch:died` | The app ended during the attempt. This includes a person closing it |
+| `patch:died` | The app ended during the attempt. This includes a person closing it, and a disk that stays full: the real reason could not be saved |
 | `patch:error` | Anything else, such as running out of memory |
 
 The first check that fails gives the reason. All but the first two mean that the full bundle was used. The reason stays
@@ -676,12 +681,14 @@ Every place that counts downloads adds up all reasons, so failure rates, checks,
 release's page and `torq insights` get one line:
 
 ```
-Patches: tried on 3,940 of 4,210 downloads (94%); 118 fell back (3%): base 88, network 30
+patches: tried on 3,940 of 4,210 downloads (94%); 118 of those (3%) fell back to the full update: base 88, network 30
 ```
 
+The console says the reasons in plain words, such as "installed file did not match (88)".
+
 `--json` gets `patches: { downloads, tried, fellBack, reasons }`. "Tried" are the downloads with one of the `patch`
-reasons. The rest had no patch for their base, an SDK that cannot use one, a bundle over the device's limit, or another
-release staged. A low share is not a fault, so no rule stops patches because of it.
+reasons. The rest had no patch for their base, an SDK that cannot use one, a bundle over the device's limit, a running
+release that was not confirmed yet, or another release staged. A low share is not a fault, so no rule stops patches because of it.
 
 Launches are not authenticated, so these numbers can be forged, like all device numbers. Nothing acts on them alone.
 
