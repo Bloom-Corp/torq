@@ -78,8 +78,12 @@ final class LocalServer {
   }
 }
 
+/// `close` ends the server's side of the connection after these bytes. That needs the stream context: `isComplete` on
+/// the default one ends a message and leaves a TCP connection open.
 func send(_ connection: NWConnection, _ text: String, body: Data = Data(), close: Bool = false) {
-  connection.send(content: Data(text.utf8) + body, isComplete: close, completion: .contentProcessed { _ in })
+  connection.send(
+    content: Data(text.utf8) + body, contentContext: .defaultStream, isComplete: close,
+    completion: .contentProcessed { _ in })
 }
 
 /// `gzip` of `count` zero bytes, made by the system's own tool.

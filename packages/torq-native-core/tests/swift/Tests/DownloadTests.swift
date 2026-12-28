@@ -64,13 +64,16 @@ final class DownloadTests: XCTestCase {
   private var head: String { "HTTP/1.1 200 OK\r\nContent-Length: \(bundle.count)\r\nConnection: close\r\n\r\n" }
 
   /// Sends the head, then the first `count` bytes in pieces of 8, `gap` seconds apart, then `close`s or says nothing.
+  /// The pieces go out on one serial queue: a timer may fire late, and on a concurrent queue two that fire together can
+  /// be sent in the wrong order, which is a `hash` answer.
   private func server(count: Int? = nil, gap: TimeInterval = 0, close: Bool = false) throws -> LocalServer {
     let (bundle, head) = (bundle, head)
     let count = count ?? bundle.count
+    let pieces = DispatchQueue(label: "torq.download-tests.pieces")
     return try LocalServer { connection, _ in
       send(connection, head)
       for start in stride(from: 0, to: count, by: 8) {
-        DispatchQueue.global().asyncAfter(deadline: .now() + gap * Double(start / 8 + 1)) {
+        pieces.asyncAfter(deadline: .now() + gap * Double(start / 8 + 1)) {
           let last = start + 8 >= count
           send(connection, "", body: bundle.subdata(in: start..<min(start + 8, count)), close: last && close)
         }
@@ -105,7 +108,10 @@ final class DownloadTests: XCTestCase {
     let server = try server(count: bundle.count * 9 / 10, gap: 0.01, close: true)
     defer { server.stop() }
     let store = try makeStore()
+    let started = Date()
     try assertNetwork(store, download(store, server))
+    // The cut ends it, not the 30 seconds without data.
+    XCTAssertLessThan(Date().timeIntervalSince(started), 15)
   }
 
   private static func drain(_ request: TorqRequest) throws {
