@@ -1,3 +1,4 @@
+import { gzipSync } from 'node:zlib'
 import type {
   AnnouncementResponse,
   AssetPutResponse,
@@ -158,6 +159,22 @@ export class ConsoleApi {
       method: 'POST',
     })
     return result.url
+  }
+
+  /**
+   * Uploads the gzip copy of a published bundle, which the console checks and the server then sends to devices instead.
+   * It is compressed here, once: a Worker has too little CPU to do it. A bundle that gzip does not shrink has no copy.
+   */
+  async putBundleGzip(sha256: string, bundle: Uint8Array): Promise<void> {
+    const body = gzipSync(bundle, { level: 9 })
+    if (body.length >= bundle.length) return
+    await callServer(this.console, this.token, this.doFetch, `/v1/dash/bundles/${sha256}/gzip`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/gzip' },
+      body,
+      // A publish must not hang on a copy it can do without.
+      signal: AbortSignal.timeout(120_000),
+    })
   }
 
   /**

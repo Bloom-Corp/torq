@@ -20,6 +20,7 @@ import { takeBuildNumber } from './dash-build-numbers'
 import { createStoreUpload, listStoreUploads, updateStoreUpload } from './dash-store-uploads'
 import { clearErrors, getErrors } from './dash-errors'
 import { missingAssets, putAsset } from './dash-assets'
+import { putBundleGzip } from './dash-bundles'
 import { getSourceMap, putSourceMap } from './dash-maps'
 import { audit, binaries, channelDays, compare, projects, release, releases } from './dash-reads'
 import { addPasskeyFinish, addPasskeyOptions, listPasskeys, removePasskey } from './dash-passkeys'
@@ -168,6 +169,12 @@ export const ROUTES: Route[] = [
   { method: 'GET', pattern: /^\/v1\/dash\/store-uploads$/, action: 'read', handler: listStoreUploads },
   { method: 'POST', pattern: /^\/v1\/dash\/assets\/missing$/, action: 'release.upload', handler: missingAssets },
   { method: 'PUT', pattern: /^\/v1\/dash\/assets\/([^/]+)$/, action: 'release.upload', handler: putAsset },
+  {
+    method: 'PUT',
+    pattern: /^\/v1\/dash\/bundles\/([^/]+)\/gzip$/,
+    action: 'release.upload',
+    handler: putBundleGzip,
+  },
   { method: 'GET', pattern: /^\/v1\/dash\/audit$/, action: 'read', handler: audit },
   { method: 'GET', pattern: /^\/v1\/dash\/items$/, action: 'read', handler: listItems },
   { method: 'GET', pattern: /^\/v1\/dash\/items\/([^/]+)\/(\d+)$/, action: 'read', handler: getItem },

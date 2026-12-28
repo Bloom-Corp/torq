@@ -1742,6 +1742,24 @@ export async function uploadAssets(
 const withCommas = (n: number): string => n.toLocaleString('en-US')
 
 /**
+ * Uploads the gzip copy of a release's bundle, after every release is out. Never fails a publish: without the copy,
+ * devices download the bundle as it is.
+ */
+async function sendGzipCopy(ctx: Context, api: ConsoleApi | null, item: Built): Promise<void> {
+  // The upload is the console's. A `torq.json` without one publishes as before.
+  if (api === null) return
+  try {
+    await api.putBundleGzip(await sha256Hex(item.bytecode), item.bytecode)
+  } catch (error) {
+    // A server older than this has no such route.
+    if (error instanceof HttpError && error.status === 404 && (error.code === null || error.detail === 'no such route'))
+      return
+    const why = error instanceof Error ? error.message : String(error)
+    ctx.out(`${item.platform}: note: no compressed copy was stored, so devices download the bundle as it is (${why})`)
+  }
+}
+
+/**
  * The newest release's list on a platform and channel: its hash, and the SHA-256s of its `from: "update"` entries. Null
  * when there is no release, it names no list, or the list cannot be read.
  */
@@ -2156,6 +2174,8 @@ async function publishRun(
   // A note, never an error: it follows every "Published" line.
   for (const item of built) for (const line of reachLines(item)) ctx.out(`${item.platform}: ${line}`)
   if (built.some((item) => item.others.length > 0)) ctx.out(REACH_CHANNEL_NOTE)
+  // Last, so a slow console holds back no platform's release and no ramp.
+  for (const { item } of signed) await sendGzipCopy(ctx, maps, item)
   // The release is out, so this is an error after the fact: bin.ts prints it and exits 1.
   if (rampFailures.length > 0) throw new CliError(rampFailures.join('\n'))
   return 0

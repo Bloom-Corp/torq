@@ -48,6 +48,9 @@ const listQueries: string[] = []
 let currentRamps: Ramp[] = []
 /** What the fake console answers to a map upload: stored, a 503, or a 404 like a 0.4 server's. */
 let mapAnswer: 'stored' | 'unavailable' | 'old' = 'stored'
+/** What `PUT /v1/dash/bundles/<sha256>/gzip` answers: stored, a Worker out of CPU, or a server without the route. */
+let gzipAnswer: 'stored' | 'killed' | 'old' = 'stored'
+const gzipPuts: { sha256: string; body: Uint8Array }[] = []
 const mapUploads: { id: string; sha256: string | null; replace: string | null; body: Uint8Array<ArrayBuffer> }[] = []
 /** `map <id>` and `release <id>`, in the order the fake server got them. */
 const events: string[] = []
@@ -126,6 +129,15 @@ beforeAll(async () => {
         return Response.json({ sourceMap: info })
       }
       if (url.pathname === '/v1/dash/ramps') return Response.json({ current: currentRamps, ramps: [] })
+      const gzipRoute = /^\/v1\/dash\/bundles\/([0-9a-f]{64})\/gzip$/.exec(url.pathname)
+      if (gzipRoute && request.method === 'PUT') {
+        gzipPuts.push({ sha256: gzipRoute[1] as string, body: new Uint8Array(await request.arrayBuffer()) })
+        events.push('gzip')
+        if (gzipAnswer === 'killed') return new Response('error code: 1102', { status: 503 })
+        if (gzipAnswer === 'old')
+          return Response.json({ error: 'not_found', message: 'no such route' }, { status: 404 })
+        return Response.json({ stored: true })
+      }
       if (url.pathname === '/v1/admin/releases' && request.method === 'GET') {
         listQueries.push(url.search)
         return Response.json({ releases: listed })
@@ -908,6 +920,58 @@ describe('publish refuses the bytes of a stopped release that devices failed', (
     } finally {
       reset()
     }
+  })
+})
+
+describe('the gzip copy of a bundle', () => {
+  const compressible = new Uint8Array([...fakeBytecode, ...new Uint8Array(4000)])
+  const compressing: BuildDeps = { ...deps, compile: async () => ({ bytecode: new Uint8Array(compressible) }) }
+
+  async function published(answer: typeof gzipAnswer, args = ['publish', '--platform', 'ios']): Promise<string[]> {
+    reported = [FRAMEWORK_ID]
+    posted.length = 0
+    events.length = 0
+    gzipPuts.length = 0
+    gzipAnswer = answer
+    const config = join(root, 'torq.json')
+    const before = await Bun.file(config).text()
+    try {
+      // The upload is the console's, so this app has one.
+      await Bun.write(config, JSON.stringify({ ...JSON.parse(before), console: `http://localhost:${server.port}` }))
+      const { ctx, lines } = makeContext(root, env)
+      expect(await runPublish(ctx, options(args), compressing)).toBe(0)
+      return lines
+    } finally {
+      gzipAnswer = 'stored'
+      await Bun.write(config, before)
+    }
+  }
+
+  test('is uploaded after the release, under the hash of the bundle it inflates to', async () => {
+    const lines = await published('stored')
+    expect(events.filter((event) => !event.startsWith('map'))).toEqual([expect.stringMatching(/^release /), 'gzip'])
+    expect(gzipPuts[0]?.sha256).toBe(await sha256Hex(compressible))
+    expect(Bun.gunzipSync(gzipPuts[0]?.body as Uint8Array<ArrayBuffer>)).toEqual(compressible)
+    expect(lines.join('\n')).not.toContain('compressed copy')
+  })
+
+  test('is uploaded after every release, so it holds none back', async () => {
+    await published('stored', ['publish'])
+    expect(events.filter((event) => !event.startsWith('map')).map((event) => event.split(' ')[0])).toEqual([
+      'release',
+      'release',
+      'gzip',
+      'gzip',
+    ])
+  })
+
+  test('never fails a publish, and says so unless the server is older', async () => {
+    const failed = await published('killed')
+    expect(failed.filter((line) => line.startsWith('Published'))).toHaveLength(1)
+    expect(failed.join('\n')).toContain('no compressed copy was stored')
+    const older = await published('old')
+    expect(older.filter((line) => line.startsWith('Published'))).toHaveLength(1)
+    expect(older.join('\n')).not.toContain('compressed copy')
   })
 })
 

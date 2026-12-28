@@ -631,6 +631,21 @@ Amended by [error-reports.md](error-reports.md): the `js_error@` reason form and
     `Content-Disposition: attachment; filename="<sha256>.hbc"` and
     `Content-Security-Policy: sandbox`, or 404. The last three keep a browser
     from sniffing the bytes or running them as a page.
+    When a gzip copy is stored at `gzip/<sha256>` and the client's
+    `Accept-Encoding` allows gzip (by name or `*`, with a `q` above 0; no
+    header does not), the route sends the copy as it is, with
+    `Content-Encoding: gzip` and, on Cloudflare, `encodeBody: 'manual'`. It
+    sends the object itself when the copy is missing, cannot be read or is not
+    smaller, and 404 when the object is gone, whatever copy exists. Both answers
+    carry `Vary: Accept-Encoding`, and a `Content-Length` that is set is that of
+    the bytes sent. Cloudflare rewrites `Accept-Encoding` before the Worker sees
+    it, so the Worker reads `request.cf.clientAcceptEncoding` first. Nothing is
+    compressed on a request from a device. A device checks the size and SHA-256
+    of the decoded bytes, as before, so no SDK changes: URLSession and the
+    Android downloader already ask for gzip. Assets, the asset list included,
+    never have a copy. A request with gzip allowed costs 2 R2 reads instead of 1.
+    The device Worker's size budget grows by 0.75 KB for this
+    (`scripts/size-check.ts`).
 
 #### Choosing the response
 
@@ -725,6 +740,28 @@ otherwise, so a browser form or `text/plain` request cannot reach them.
     devices verify. The release gets its label (below) from a trigger, and the
     server reads the row back to return it. Only a repeated release id is
     `duplicate_release`; any other constraint error is a 500 `internal`.
+*   `PUT /v1/dash/bundles/:sha256/gzip`, on the console Worker like the other
+    uploads: a gzip copy of a release's bundle, as the request body, with the
+    permission of a publish. `torq publish` sends it after the release, when
+    `torq.json` has a `console`, and never fails on it. The server takes it only
+    for a bundle some release has (404 otherwise), only when it is smaller than
+    that bundle (413), and only when it inflates to exactly the release's signed
+    `bundle.size` and to `:sha256` (400 `hash_mismatch`). The gzip trailer's
+    length must also be that size, and no gzip member may follow an empty one (400
+    `hash_mismatch`): not every client reads past the first member, and Bun, which
+    the Docker server runs on, does. It
+    stores the copy at `gzip/<sha256>` and answers `{"stored": true}`, or
+    `{"stored": false}` when one is there. A wrong copy would make devices reject
+    a good release for 24 hours, so nothing is stored unchecked. A copy damaged
+    after it was stored is not replaced by publishing again: delete
+    `gzip/<sha256>`, and devices get the bundle.
+    The check runs here, once per bundle, and never on a device's request. In
+    local workerd on an Apple-silicon Mac it took about 11 ms of CPU for a 3 MB
+    bundle and 60 ms for 20 MB, and the Workers free plan allows 10 ms a request.
+    So on the free plan Cloudflare may end the request: nothing is stored, the
+    publish still succeeds, and devices download the bundle. The real edge was
+    not measured. It is a request of its own for this reason. A Durable Object,
+    which has more CPU, is the next step if deployments hit it.
 *   `GET /v1/admin/releases?appId&platform&channel&limit&enabled` (limit default
     20, max 100), newest first. `enabled=1` keeps only enabled releases, so a
     live release behind more than 100 stopped ones can still be found; a server
@@ -1063,6 +1100,9 @@ Amended by [error-reports.md](error-reports.md): the paragraph under Cost gains 
 
 Amended by [update-assets.md](update-assets.md): a release that changes files costs each device 1 request for its list
 and 1 per changed file it needs.
+
+A bundle publish adds one request for its gzip copy, one more R2 object (about 40% of the bundle's size) and one
+more R2 read on each download that accepts gzip.
 
 Per launch: 1 Worker request. Per device per new update: 1 more request for the
 bundle download.
@@ -2509,6 +2549,10 @@ See also [labels-check-reports.md](labels-check-reports.md), which adds `torq bi
 *   From protocol v2 ([protocol-v2.md](protocol-v2.md)): React Native support in
     Torq 0.3, using the `framework` field; signing feedback replies; and, before
     2038, a wider statement `seq`.
+*   A gzip copy of each bundle, made at publish and served to clients that
+    accept gzip: done (the bundle route and `PUT /v1/dash/bundles/:sha256/gzip`
+    above). Releases published before it stay uncompressed until the same bytes
+    are published again.
 *   Ideas from the prior-art audit to consider later, each with the system that
     does it:
     *   Android `ApplicationExitInfo` (API 30+) to refine `not_marked`, with
@@ -2526,8 +2570,7 @@ See also [labels-check-reports.md](labels-check-reports.md), which adds `torq bi
     *   Native `checkManifest()` before download (Shorebird, Capgo).
     *   `torq binaries register` from CI for the exact build time (EAS): done in
         [binary-registration.md](binary-registration.md).
-    *   Bundles from a custom-domain R2 bucket, optionally gzip (Cloudflare R2
-        public buckets).
+    *   Bundles from a custom-domain R2 bucket (Cloudflare R2 public buckets).
     *   Hermes-aware byte patches built by the CLI (Pushy, EAS bundle diffing).
     *   `torq promote` and group labels (EAS update groups).
     *   Apply a pending update on resume after a background threshold

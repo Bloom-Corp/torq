@@ -112,6 +112,8 @@ A launch can also add two kinds of row, each charged to a daily budget for the d
 
 A normal day writes 1 database row per device (the `active` event). A release day writes 3 (`active`, `downloaded`, `applied`). The `releases` query reads at most 20 rows, so the cost of a launch does not grow as releases pile up.
 
+A bundle also has a gzip copy, stored beside it and about 40% of its size. A download that accepts gzip reads it with 2 R2 operations instead of 1, and a download of an asset looks for a copy it never has, which is 1 more read. R2's free plan includes 10 million such reads a month.
+
 ### Update assets
 
 A release that ships images or fonts costs each device more requests, because the device downloads an asset list and then each file it lacks, one request each, from the same `/v1/bundles/` route. The list costs 1, or nothing when the device already holds it, and each file costs 1 (plus 1 for a file that fails its hash and is fetched again). A release that changes no asset has the same list as the release before it, so a device that has that list pays nothing extra. A release that changes six files costs a device 7 requests on top of the 4 above, so a release day on the free plan covers about 9,100 devices instead of 25,000.

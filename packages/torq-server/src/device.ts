@@ -40,7 +40,7 @@ async function route(request: Request, env: DeviceEnv, ctx?: ExecutionContext): 
   if (path === '/v1/feedback') return method === 'POST' ? handleFeedback(env, request) : methodNotAllowed()
   if (path === '/v1/feedback/replies') return method === 'GET' ? handleReplies(env, request) : methodNotAllowed()
   const bundle = BUNDLE_PATH.exec(path)
-  if (bundle) return method === 'GET' ? handleBundle(env, bundle[1] ?? '') : methodNotAllowed()
+  if (bundle) return method === 'GET' ? handleBundle(env, request, bundle[1] ?? '') : methodNotAllowed()
 
   if (path.startsWith('/v1/admin/')) {
     // The admin token, or a personal or service token. Cookies are never read here.

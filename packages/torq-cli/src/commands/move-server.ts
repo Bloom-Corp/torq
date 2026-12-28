@@ -13,6 +13,7 @@ import {
   verifyLaunchEnvelope,
   type LaunchEnvelopeConfig,
 } from 'torq-protocol'
+import { gzipKey, isGzipOf } from 'torq-server/src/gzip-copy'
 import { AdminApi, type ServerStatementRow } from '../api'
 import { CliError, HttpError } from '../errors'
 import { parseEnvFile } from '../docker'
@@ -235,6 +236,16 @@ async function sha256File(path: string): Promise<string | null> {
   return hasher.digest('hex')
 }
 
+/** A bundle's gzip copy, when there is one, inflates to the bundle, which has just been checked. */
+async function checkGzipCopy(objects: string, sha256: string): Promise<void> {
+  const path = join(objects, gzipKey(sha256))
+  const copy = Bun.file(path)
+  if (!(await copy.exists())) return
+  if (!(await isGzipOf(await copy.bytes(), sha256, Bun.file(join(objects, sha256)).size))) {
+    throw new CliError(`the gzip copy of bundle ${sha256} does not inflate to it; delete ${path} and run this again`)
+  }
+}
+
 /** Every bundle and asset a live release names is in `objects/` with a matching hash. Returns how many files it checked. */
 async function checkObjects(db: Database, objects: string): Promise<number> {
   const checked = new Map<string, boolean>()
@@ -260,6 +271,7 @@ async function checkObjects(db: Database, objects: string): Promise<number> {
     }
     if (typeof manifest.bundle?.sha256 !== 'string') throw new CliError(`release ${row.id} names no bundle`)
     await check(manifest.bundle.sha256, 'the bundle', row.id)
+    await checkGzipCopy(objects, manifest.bundle.sha256)
     const listHash = manifest.assets?.sha256
     if (typeof listHash === 'string') {
       await check(listHash, 'the asset list', row.id)

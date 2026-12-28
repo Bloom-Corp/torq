@@ -498,3 +498,30 @@ describe('readConfig', () => {
     expect(read.consoleDir).toBe(join(image, 'console'))
   })
 })
+
+describe('a gzip copy of a bundle over HTTP', () => {
+  test('is sent as stored, and the bundle to a client without gzip', async () => {
+    const dataDir = tempDir()
+    const server = await run({ dataDir })
+    const bytes = new TextEncoder().encode('bytecode '.repeat(20_000))
+    const sha256 = new Bun.CryptoHasher('sha256').update(bytes).digest('hex')
+    const copy = Bun.gzipSync(bytes)
+    mkdirSync(join(dataDir, 'objects', 'gzip'), { recursive: true })
+    writeFileSync(join(dataDir, 'objects', sha256), bytes)
+    writeFileSync(join(dataDir, 'objects', 'gzip', sha256), copy)
+    for (const [accept, encoding, sent] of [
+      ['gzip', 'gzip', copy],
+      ['identity', null, bytes],
+    ] as const) {
+      const response = await at(server, `/v1/bundles/${sha256}`, {
+        headers: { 'accept-encoding': accept },
+        decompress: false,
+      } as RequestInit)
+      expect(response.headers.get('content-encoding')).toBe(encoding)
+      // Bun sends a streamed body chunked, for the bundle and the copy alike; a length, if sent, must be the right one.
+      expect([null, String(sent.length)]).toContain(response.headers.get('content-length'))
+      expect(response.headers.get('vary')).toBe('Accept-Encoding')
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array(sent))
+    }
+  })
+})
