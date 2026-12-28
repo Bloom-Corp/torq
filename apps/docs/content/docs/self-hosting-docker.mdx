@@ -95,7 +95,7 @@ The same address limits launches that carry error offsets to 20 a minute (an IPv
 `ghcr.io/vanitascaesar1/torq-server:<version>` is built from `packages/torq-server/Dockerfile`, on `oven/bun:1.4.5-slim`, the Bun version CI tests. It runs `bun bun.js` as the unprivileged user `bun`, listens on port 8787 and keeps its data in `/data`, which is a volume:
 
 - `/data/torq.db` is the database (SQLite, in WAL mode).
-- `/data/objects/` holds the bundles, update assets (image and font files and their lists, each named by its SHA-256, beside the bundles) and screenshots.
+- `/data/objects/` holds the bundles, their gzip copies (in `gzip/`, with the pieces of an upload that did not finish in `gzip-pieces/`), update assets (image and font files and their lists, each named by its SHA-256, beside the bundles) and screenshots.
 - `/data/backups/` holds the copies made before a migration.
 
 The image checks itself: it asks `/v1/health` every 30 seconds, on the port in `PORT` (8787 unless you set it), and `docker compose ps` shows the result.

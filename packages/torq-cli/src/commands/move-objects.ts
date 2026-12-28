@@ -6,12 +6,13 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
 import { imageType } from 'torq-server/src/feedback'
+import { GZIP_PIECES_PREFIX, GZIP_PREFIX, isGzipOf } from 'torq-server/src/gzip-copy'
 import { CliError } from '../errors'
 import { inPool } from '../pool'
 
 export interface StoredObject {
   bytes: Uint8Array
-  /** What R2 reports as the type; null or empty when it reports none, or was not asked (a SHA-256 or a map key). */
+  /** What R2 reports as the type; null or empty when it reports none, or was not asked (a SHA-256, a map or a gzip copy). */
   contentType: string | null
 }
 
@@ -61,7 +62,8 @@ export function realObjectStore(credentials: R2Credentials): ObjectStore {
       const file = client.file(key)
       try {
         // These keys say their own type, so the request that would ask R2 for it is left out.
-        const type = SHA256.test(key) || MAP_KEY.test(key) ? null : (await file.stat()).type || null
+        const type =
+          SHA256.test(key) || MAP_KEY.test(key) || key.startsWith(GZIP_PREFIX) ? null : (await file.stat()).type || null
         return { bytes: new Uint8Array(await file.arrayBuffer()), contentType: type }
       } catch (error) {
         if (error instanceof Error && /NoSuchKey|not found|404/i.test(`${error.name} ${error.message}`)) return null
@@ -114,9 +116,25 @@ export async function listStaged(objectsDir: string): Promise<string[]> {
 }
 
 /**
+ * Why a bundle's gzip copy is left out, or null when it inflates to the staged bundle. `stageObjects` stages every bundle
+ * before the first copy.
+ */
+async function gzipProblem(root: string, key: string, copy: Uint8Array): Promise<string | null> {
+  const sha256 = key.slice(GZIP_PREFIX.length)
+  if (!SHA256.test(sha256)) return 'not a gzip copy of a bundle'
+  const size = await stat(join(root, sha256)).then(
+    (info) => info.size,
+    () => null,
+  )
+  if (size === null) return 'the bundle it is a copy of is not in the bucket'
+  return (await isGzipOf(copy, sha256, size)) ? null : 'it does not inflate to its bundle, which is served instead'
+}
+
+/**
  * Copies every R2 key that is not in `objectsDir` yet, hashing each bundle and asset against its name (and each map
  * against the last part of its key) before it is written. A mismatch stops the command: no new key is started, and the
- * copies already running finish. Safe to run again.
+ * copies already running finish. A gzip copy of a bundle that does not inflate to it is left out instead: the server
+ * then sends the bundle. Safe to run again.
  */
 export async function stageObjects(
   store: ObjectStore,
@@ -125,7 +143,8 @@ export async function stageObjects(
 ): Promise<StageResult> {
   const root = resolve(objectsDir)
   await mkdir(root, { recursive: true })
-  const keys = (await store.list('')).sort()
+  // Pieces of a gzip copy that were never joined are left behind: nothing reads them.
+  const keys = (await store.list('')).filter((key) => !key.startsWith(GZIP_PIECES_PREFIX)).sort()
   const result: StageResult = { downloaded: 0, present: 0, skipped: [], removed: 0 }
   // An object deleted from R2 since the last run goes from the folder too, so the host does not get a stale file.
   const inR2 = new Set(keys)
@@ -135,7 +154,7 @@ export async function stageObjects(
     await rm(join(root, name), { force: true })
     if (!name.endsWith(SIDECAR)) result.removed += 1
   }
-  await inPool(keys, COPIES_AT_ONCE, async (key) => {
+  const stage = async (key: string): Promise<void> => {
     const problem = diskKeyProblem(key)
     if (problem !== null) {
       result.skipped.push({ key, reason: `the Docker server cannot store this key: ${problem}` })
@@ -161,8 +180,13 @@ export async function stageObjects(
     if (hashed !== undefined && sha256Of(object.bytes) !== hashed) {
       throw new CliError(`R2 object ${key} does not match its SHA-256. Nothing was copied for it; check the bucket`)
     }
+    const badCopy = key.startsWith(GZIP_PREFIX) ? await gzipProblem(root, key, object.bytes) : null
+    if (badCopy !== null) {
+      result.skipped.push({ key, reason: badCopy })
+      return
+    }
     let contentType: string | null
-    if (SHA256.test(key)) contentType = null
+    if (SHA256.test(key) || key.startsWith(GZIP_PREFIX)) contentType = null
     else if (MAP_KEY.test(key)) contentType = 'application/gzip'
     else if (FEEDBACK_KEY.test(key)) contentType = object.contentType || imageType(object.bytes)
     else contentType = object.contentType || null
@@ -173,7 +197,15 @@ export async function stageObjects(
     await writeObject(file, object.bytes, contentType)
     result.downloaded += 1
     if (result.downloaded % 100 === 0) progress(`  ${result.downloaded} objects copied`)
-  })
+  }
+  const isGzipCopy = (key: string): boolean => key.startsWith(GZIP_PREFIX)
+  await inPool(
+    keys.filter((key) => !isGzipCopy(key)),
+    COPIES_AT_ONCE,
+    stage,
+  )
+  // After the bundles, because each is checked against its own.
+  await inPool(keys.filter(isGzipCopy), COPIES_AT_ONCE, stage)
   // Copies finish in any order; the warnings keep the order of the keys.
   result.skipped.sort((a, b) => (a.key < b.key ? -1 : 1))
   return result

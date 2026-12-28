@@ -1,7 +1,8 @@
 import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import { createHash } from 'node:crypto'
+import { type FileHandle, open } from 'node:fs/promises'
 import { createR2 } from '../src/adapters/r2-disk'
 import { HashMismatchError } from '../src/upload'
 import { tempDir } from './helpers'
@@ -16,6 +17,36 @@ describe('r2-disk', () => {
     expect(await text(await bucket.get('abc'))).toBe('hello')
     expect(await bucket.head('missing')).toBeNull()
     expect(await bucket.get('missing')).toBeNull()
+  })
+
+  test('a write that takes only part of the bytes is followed by the rest, or fails the put', async () => {
+    const root = tempDir()
+    const bucket = createR2(root)
+    const handle = await open(join(root, 'probe'), 'w')
+    const prototype = Object.getPrototypeOf(handle) as FileHandle
+    await handle.close()
+    const real = prototype.write as (this: FileHandle, ...args: unknown[]) => Promise<{ bytesWritten: number }>
+    let most = 7
+    const write = spyOn(prototype, 'write').mockImplementation(function (this: FileHandle, ...args: unknown[]) {
+      const [bytes, offset, length] = args as [Uint8Array, number, number]
+      return real.call(this, bytes, offset, Math.min(length, most))
+    } as never)
+    try {
+      const bytes = new Uint8Array(100).map((_, index) => index)
+      for (const [key, body] of [
+        ['whole', bytes],
+        ['stream', new Response(bytes).body as ReadableStream<Uint8Array>],
+      ] as const) {
+        await bucket.put(key, body)
+        const read = await new Response((await bucket.get(key))?.body).arrayBuffer()
+        expect([key, new Uint8Array(read)]).toEqual([key, bytes])
+      }
+      most = 0
+      await expect(bucket.put('none', bytes)).rejects.toThrow('could not be written whole')
+      expect(await bucket.head('none')).toBeNull()
+    } finally {
+      write.mockRestore()
+    }
   })
 
   test('keys with a slash are nested folders', async () => {
@@ -50,6 +81,22 @@ describe('r2-disk', () => {
     const read = new Uint8Array(await new Response((await bucket.get('big'))?.body).arrayBuffer())
     expect(read.byteLength).toBe(bytes.byteLength)
     expect(read.every((byte, i) => byte === bytes[i])).toBe(true)
+  })
+
+  test('get with a range streams those bytes, and reports the whole size', async () => {
+    const bucket = createR2(tempDir())
+    const bytes = new Uint8Array(300_000).map((_, i) => i % 251)
+    await bucket.put('big', bytes)
+    for (const [offset, length] of [
+      [0, 10],
+      [100_000, 150_000],
+      [299_990, 100],
+    ] as const) {
+      const object = await bucket.get('big', { range: { offset, length } })
+      expect(object?.size).toBe(bytes.length)
+      const read = new Uint8Array(await new Response(object?.body).arrayBuffer())
+      expect(read).toEqual(bytes.subarray(offset, offset + length))
+    }
   })
 
   test('cancelling a read closes the file, so the object can be deleted and read again', async () => {

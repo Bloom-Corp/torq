@@ -836,6 +836,16 @@ test("export stops when a live release's bundle is missing from R2, or its hash 
   expect(await failure(wrong.run(['move', 'export']))).toContain('is missing from the objects or its hash differs')
 })
 
+test("export stops when a staged gzip copy does not inflate to a live release's bundle", async () => {
+  const f = await setup()
+  f.bucket.set(`gzip/${sha(f.bundle)}`, Bun.gzipSync(f.bundle as Uint8Array<ArrayBuffer>))
+  await f.run(['move', 'prepare'])
+  const staged = join(movePaths(f.root).objects, 'gzip', sha(f.bundle))
+  expect(existsSync(staged)).toBe(true)
+  await writeFile(staged, 'damaged')
+  expect(await failure(f.run(['move', 'export']))).toContain('does not inflate to it; delete')
+})
+
 test('export refuses a signed build gained after prepare that has no statements file', async () => {
   const f = await setup({ signedBuild: false })
   await f.run(['move', 'prepare'])

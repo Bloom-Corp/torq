@@ -264,7 +264,7 @@ test('a file is written beside its name and renamed over it', async () => {
   expect(await readdir(dir)).toEqual([sha(bundle)])
 })
 
-test('the bucket is asked for a type only for keys that are not a SHA-256 or a map', async () => {
+test('the bucket is asked for a type only for keys that do not say their own', async () => {
   const calls: string[] = []
   const Real = Bun.S3Client
   const fake = class {
@@ -290,11 +290,13 @@ test('the bucket is asked for a type only for keys that are not a SHA-256 or a m
     const mapKey = `maps/rel-1/${'b'.repeat(64)}`
     expect((await store.get(bundleKey))?.contentType).toBeNull()
     expect((await store.get(mapKey))?.contentType).toBeNull()
+    expect((await store.get(`gzip/${bundleKey}`))?.contentType).toBeNull()
     expect((await store.get('feedback/a'))?.contentType).toBe('image/webp')
     expect((await store.get('other/a'))?.contentType).toBe('image/webp')
     expect(calls).toEqual([
       `GET ${bundleKey}`,
       `GET ${mapKey}`,
+      `GET gzip/${bundleKey}`,
       'HEAD feedback/a',
       'GET feedback/a',
       'HEAD other/a',
@@ -307,4 +309,57 @@ test('the bucket is asked for a type only for keys that are not a SHA-256 or a m
   } finally {
     Bun.S3Client = Real
   }
+})
+
+test("a bundle's gzip copy is staged only when it inflates to the bundle", async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'torq-stage-'))
+  const plain = bytes('bundle bytes '.repeat(100))
+  const other = bytes('other bytes '.repeat(100))
+  const good = Bun.gzipSync(plain)
+  // Bun reads through an empty first member, which an iPhone would read alone.
+  const joined = bytes('joined bytes '.repeat(100))
+  const afterEmpty = Buffer.concat([Bun.gzipSync(new Uint8Array()), Bun.gzipSync(joined)])
+  const result = await stageObjects(
+    bucket({
+      [sha(plain)]: plain,
+      [`gzip/${sha(plain)}`]: good,
+      [sha(other)]: other,
+      [`gzip/${sha(other)}`]: good,
+      [`gzip/${sha(map)}`]: good,
+      [sha(joined)]: joined,
+      [`gzip/${sha(joined)}`]: afterEmpty,
+    }),
+    dir,
+  )
+  expect(result.downloaded).toBe(4)
+  expect(result.skipped.map(({ key }) => key).sort()).toEqual(
+    [`gzip/${sha(joined)}`, `gzip/${sha(map)}`, `gzip/${sha(other)}`].sort(),
+  )
+  expect((await listStaged(dir)).sort()).toEqual([`gzip/${sha(plain)}`, sha(plain), sha(other), sha(joined)].sort())
+  expect(new Uint8Array(await readFile(join(dir, 'gzip', sha(plain))))).toEqual(new Uint8Array(good))
+})
+
+test('pieces of a gzip copy that were never joined are left behind, without a word', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'torq-stage-'))
+  const plain = bytes('bundle bytes '.repeat(100))
+  const piece = `gzip-pieces/${sha(plain)}/524288/0-0000abcd`
+  const result = await stageObjects(bucket({ [sha(plain)]: plain, [piece]: bytes('a piece') }), dir)
+  expect(result).toEqual({ downloaded: 1, present: 0, skipped: [], removed: 0 })
+  expect(await listStaged(dir)).toEqual([sha(plain)])
+})
+
+test('no gzip copy is read before every bundle is staged', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'torq-stage-'))
+  const plain = bytes('bundle bytes '.repeat(100))
+  const copy = `gzip/${sha(plain)}`
+  const { store, started, waiting } = held({ [sha(plain)]: plain, [copy]: Bun.gzipSync(plain), 'other/a': bytes('x') })
+  const staging = stageObjects(store, dir)
+  await settle(() => waiting.size === 2)
+  waiting.get('other/a')?.()
+  await settle(() => waiting.size === 1)
+  expect(started).not.toContain(copy)
+  waiting.get(sha(plain))?.()
+  await settle(() => waiting.has(copy))
+  waiting.get(copy)?.()
+  expect(await staging).toEqual({ downloaded: 3, present: 0, skipped: [], removed: 0 })
 })

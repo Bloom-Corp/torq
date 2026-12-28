@@ -1,4 +1,4 @@
-// The part of Cloudflare's `R2Bucket` the server uses (`get`, `head`, `put`, `delete`), over a folder
+// The part of Cloudflare's `R2Bucket` the server uses (`get` with a range, `head`, `put`, `delete`), over a folder
 // (dashboard.md, "Docker"). Keys are bundle hashes and `feedback/<uuid>`, so a key is a path under the folder.
 import { createHash, randomUUID } from 'node:crypto'
 import { type FileHandle, mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises'
@@ -39,13 +39,29 @@ function check(key: string): string {
 
 const CHUNK = 64 * 1024
 
-/** The open file as a stream. It closes the file at the end, on an error and when the reader cancels. */
-function streamOf(handle: FileHandle): ReadableStream<Uint8Array> {
+/** `write` may take only part of the bytes, on a nearly full disk without an error, so it is asked for the rest. */
+async function writeAll(handle: FileHandle, bytes: Uint8Array): Promise<void> {
+  for (let at = 0; at < bytes.byteLength;) {
+    const { bytesWritten } = await handle.write(bytes, at, bytes.byteLength - at)
+    if (bytesWritten === 0) throw new Error('R2_ERROR: the object could not be written whole')
+    at += bytesWritten
+  }
+}
+
+/**
+ * The open file as a stream, from `offset` for at most `length` bytes. It closes the file at the end, on an error and when
+ * the reader cancels.
+ */
+function streamOf(handle: FileHandle, offset = 0, length = Infinity): ReadableStream<Uint8Array> {
   const close = () => handle.close().catch(() => undefined)
+  let at = offset
+  const end = offset + length
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
-        const { bytesRead, buffer } = await handle.read(new Uint8Array(CHUNK), 0, CHUNK, null)
+        const size = Math.min(CHUNK, end - at)
+        const { bytesRead, buffer } = await handle.read(new Uint8Array(size), 0, size, at)
+        at += bytesRead
         if (bytesRead === 0) {
           await close()
           controller.close()
@@ -87,7 +103,7 @@ export class DiskR2 {
     return { key, size, ...(await this.metadata(file)) }
   }
 
-  async get(key: string): Promise<DiskObject | null> {
+  async get(key: string, options: { range?: { offset: number; length: number } } = {}): Promise<DiskObject | null> {
     const file = this.path(key)
     let handle: FileHandle
     try {
@@ -103,7 +119,8 @@ export class DiskR2 {
         await handle.close()
         return null
       }
-      return { key, size: info.size, ...(await this.metadata(file)), body: streamOf(handle) }
+      const { offset, length } = options.range ?? {}
+      return { key, size: info.size, ...(await this.metadata(file)), body: streamOf(handle, offset, length) }
     } catch (error) {
       await handle.close().catch(() => undefined)
       throw error
@@ -128,13 +145,13 @@ export class DiskR2 {
       if (value instanceof ReadableStream) {
         for await (const chunk of value) {
           hash?.update(chunk)
-          await handle.write(chunk)
+          await writeAll(handle, chunk)
           size += chunk.byteLength
         }
       } else if (value !== null) {
         const bytes = new Uint8Array(await new Response(value as never).arrayBuffer())
         hash?.update(bytes)
-        await handle.write(bytes)
+        await writeAll(handle, bytes)
         size = bytes.byteLength
       }
       if (hash && hash.digest('hex') !== options.sha256?.toLowerCase()) throw new HashMismatchError()

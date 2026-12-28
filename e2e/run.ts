@@ -414,6 +414,14 @@ async function platformFlow(platform: Platform): Promise<void> {
     const s = d.state()
     assertEqual(s.pending?.id, r1, 'pending id')
     assert(existsSync(updateFile(d, r1)), 'bundle file on disk')
+    if (cli) {
+      // `torq publish` also stored a gzip copy through the console.
+      const copy = await fetch(`${server.url}/v1/bundles/${release.bundleSha256}`, {
+        headers: { 'accept-encoding': 'gzip' },
+      })
+      await copy.arrayBuffer()
+      assertEqual(copy.headers.get('content-encoding'), 'gzip', 'the published bundle has a gzip copy')
+    }
     const onDisk = new Uint8Array(await Bun.file(updateFile(d, r1)).arrayBuffer())
     assertEqual(
       Buffer.from(onDisk).toString('hex') === Buffer.from(await bundleOf(server, release)).toString('hex'),
