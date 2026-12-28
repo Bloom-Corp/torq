@@ -36,6 +36,21 @@ export interface TorqLaunchNative {
     frameworkId: string,
     deadlineMs: number,
   ): Promise<string>
+  /**
+   * `downloadUpdate`, trying the answer's patch first: the patch's hash, the hash of the bundle it starts from and its
+   * size. When the patch fails, native downloads the full bundle in the same call. The same answers. A binary built
+   * before patches has none, and JavaScript from a newer release can run on it: check each time.
+   */
+  downloadUpdatePatched?(
+    manifest: string,
+    signature: string,
+    url: string,
+    frameworkId: string,
+    deadlineMs: number,
+    patchSha256: string,
+    patchBase: string,
+    patchSize: number,
+  ): Promise<string>
   resetToEmbedded(): void
   /** NitroUI only: React Native v1 has no announcements. */
   setAnnouncements?(json: string): void
@@ -99,6 +114,11 @@ export interface TorqConfig {
    * older SDK and on a Debug build, which embeds no Hermes bundle.
    */
   bytecodeVersion?: number
+  /**
+   * Android: native code stops a connection that sends nothing, whatever the deadline of `downloadUpdate`. Absent on a
+   * binary built with an older SDK, and on iOS, where every binary does.
+   */
+  downloadIdleLimit?: boolean
 }
 
 interface BundleRef {
@@ -159,4 +179,6 @@ export type LaunchResponse =
       bundleUrl: string
       /** The offered release's label. Left out by servers older than labels. */
       label?: number
+      /** A patch from the bundle the device holds (patch-updates.md). Not trusted: `launch.ts` checks its shape. */
+      patch?: unknown
     } & LaunchAnswer)

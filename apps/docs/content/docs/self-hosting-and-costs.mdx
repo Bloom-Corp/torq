@@ -114,6 +114,8 @@ A normal day writes 1 database row per device (the `active` event). A release da
 
 A bundle also has a gzip copy, stored beside it and about 40% of its size. A download that accepts gzip reads it with 2 R2 operations instead of 1, and a download of an asset looks for a copy it never has, which is 1 more read. R2's free plan includes 10 million such reads a month.
 
+A device that applies a [patch](/docs/publishing#patches) makes the same one request, for the patch in place of the bundle: less data, and 2 R2 reads, because the server first looks for a gzip copy that a patch does not have. A try that fails adds the request for the full bundle, once per release on that device.
+
 Publish makes the copy in pieces of 512 KiB, so it adds one request to the console Worker for each piece and one to join them, as many R2 writes (of the free plan's 1 million a month) and about three times as many reads: 7 requests and 7 writes for a 3 MB bundle, 41 for 20 MB. Each of these requests took under 3 ms of CPU in local workerd on an Apple-silicon Mac, of the 10 ms the free plan allows; a real Cloudflare account was not measured. If a request is refused, publish prints a note and devices download the bundle as it is.
 
 ### Update assets

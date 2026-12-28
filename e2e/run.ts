@@ -5,6 +5,7 @@
  *   bun run --cwd e2e test            everything
  *   bun e2e/run.ts --only=stability   only the framework-id measurement
  *   bun e2e/run.ts --only=assets      only the updates-with-assets scenario
+ *   bun e2e/run.ts --only=patches     only the patch-update scenario
  *   bun e2e/run.ts --only=move        only the move-to-Docker scenario (starts its own Workers and Docker servers)
  *   bun e2e/run.ts --only=sim         only the `torq sim check` scenario (a fake adb, the Kotlin device)
  *   --update-results                  also rewrite the tracked e2e/RESULTS.md (the run's target's section only)
@@ -28,6 +29,7 @@ import {
   type Experiment,
   sha256Hex,
   type Item,
+  type PatchOffer,
   signManifest,
   type Release,
 } from 'torq-protocol'
@@ -36,7 +38,8 @@ import type { PushToken } from '../packages/nitro-ui-torq/src/notifications'
 import type { Announcement } from '../packages/nitro-ui-torq/src/types'
 import type { CheckResult } from '../packages/nitro-ui-torq/src/updateStore'
 import { parseCommand, type ParsedCommand } from '../packages/torq-cli/src/args'
-import { readAppJson, readPublicKeys, readTorqConfig } from '../packages/torq-cli/src/config'
+import { diffInChild, makePatches } from '../packages/torq-cli/src/patch/make'
+import { readAppJson, readPublicKeys, readTorqConfig, type TorqConfig } from '../packages/torq-cli/src/config'
 import type { Context } from '../packages/torq-cli/src/context'
 import { parseEnvFile } from '../packages/torq-cli/src/docker'
 import { deviceConfig } from '../packages/torq-cli/src/wrangler-config'
@@ -70,7 +73,7 @@ import {
   utcToday,
   waitFor,
 } from './lib/util'
-import { adminJson, bundleOf, CliWorld, SyntheticWorld, type Platform, type World } from './lib/world'
+import { adminJson, bundleOf, CliWorld, hermesBundle, SyntheticWorld, type Platform, type World } from './lib/world'
 
 const only = process.argv.find((a) => a.startsWith('--only='))?.slice(7)
 /** Also copy the results into the tracked e2e/RESULTS.md (otherwise they go only to the work directory). */
@@ -1883,6 +1886,344 @@ async function assetsScenario(platform: Platform): Promise<void> {
       assert(!left.some((n) => n.startsWith(hash)), 'the earlier release, kept by nothing, lost its files')
   })
   setCheckPrefix('')
+}
+
+/** What a patch check needs: an app of its own, a phone on its first release, and a second release with patches. */
+type PatchSetup = {
+  ua: SyntheticWorld
+  phone: Device
+  first: { id: string; bundle: Uint8Array<ArrayBuffer> }
+}
+
+/**
+ * Patch updates (patch-updates.md, sections 6 and 11): the CLI's own patch step makes and uploads the patches, the real
+ * server offers them, and the real Swift or Kotlin store applies them or falls back to the full bundle in the same check.
+ */
+async function patchScenario(platform: Platform): Promise<void> {
+  setCheckPrefix(platform)
+  section(`${platform} patch updates (${KIND[platform]} store, the CLI's patch step, a counting proxy)`)
+  const proxy = await CountingProxy.start(server.url)
+  proxies.push(proxy)
+  const dir = join(WORK, `patches-${platform}`)
+  await rm(dir, { recursive: true, force: true })
+  await mkdir(dir, { recursive: true })
+
+  /** A new app, so each case is offered only its own releases. */
+  const app = (name: string) => SyntheticWorld.create(server, { appId: `synthetic-patch-${name}-${platform}` })
+  const phone = (ua: SyntheticWorld, name: string, patch: Partial<DeviceOptions> = {}): Device => {
+    const device = new Device({
+      kind: KIND[platform],
+      platform,
+      server: proxy.url,
+      appId: ua.appId,
+      channel: ua.channel,
+      publicKeys: ua.publicKeys,
+      frameworkId: ua.frameworkId(platform),
+      hermesVersion: 96,
+      classes: ua.classes(),
+      images: [],
+      name: `patch-${name}-${platform}`,
+      ...patch,
+    })
+    devices.push(device)
+    return device
+  }
+  /** `bytes` with 64 of them changed: a small fix. */
+  const fix = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
+    const next = new Uint8Array(bytes)
+    next.set(randomBytes(64), 1000 + Math.floor(Math.random() * (next.length - 2000)))
+    return next
+  }
+  /** Diffs with the CLI's own child process and stores the patch through the console, as publish does. */
+  const storePatch = async (bytes: Uint8Array): Promise<string> => {
+    const sha256 = await sha256Hex(bytes)
+    await adminJson(server, `/v1/dash/assets/${sha256}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/octet-stream' },
+      body: bytes,
+    })
+    return sha256
+  }
+  const diff = async (base: Uint8Array, target: Uint8Array): Promise<PatchOffer> => {
+    const files = { base: join(dir, 'base'), target: join(dir, 'target'), out: join(dir, 'out') }
+    await writeFile(files.base, base)
+    await writeFile(files.target, target)
+    await diffInChild(files, dir, AbortSignal.timeout(30_000))
+    const patch = new Uint8Array(await readFile(files.out))
+    return { sha256: await storePatch(patch), base: await sha256Hex(base), size: patch.length }
+  }
+  const stagedBytes = (d: Device, id: string) => readFileSync(updateFile(d, id))
+  const onDisk = (d: Device) => JSON.parse(readFileSync(join(d.dir, 'state.json'), 'utf8'))
+
+  /** A release, and a phone that downloaded it whole and runs it, confirmed. */
+  const setup = async (name: string, patch: Partial<DeviceOptions> = {}): Promise<PatchSetup> => {
+    const ua = await app(name)
+    const d = phone(ua, name, patch)
+    assertEqual((await d.coldLaunch()).actions, ['none'], `${name}: the binary's first launch`)
+    const bundle = hermesBundle(256 * 1024)
+    const id = await ua.publish(platform, { bundle, message: `e2e patch ${name} 1` })
+    // A new process: the launch above already checked, and a second check this soon sends nothing.
+    await d.coldLaunch({ check: false })
+    assertEqual((await d.checkForUpdate()).result.status, 'ready', `${name}: the first release`)
+    assertEqual((await d.coldLaunch({ check: false })).ran, id, `${name}: the first release runs`)
+    return { ua, phone: d, first: { id, bundle } }
+  }
+
+  /**
+   * The state after a check that staged `id`: the signed bytes, nothing held against any release, no note left. Then the
+   * release runs, and the server has counted its download with `reason`.
+   */
+  const staged = async (ua: SyntheticWorld, d: Device, id: string, bundle: Uint8Array, reason: string) => {
+    assertEqual(d.state().pending?.id, id, 'pending')
+    assert(stagedBytes(d, id).equals(bundle), "the staged file is the release's bundle, byte for byte")
+    const state = onDisk(d)
+    assertEqual([state.rejected, state.failed, state.patch ?? null], [[], [], null], 'rejected, failed and the note')
+    assertEqual(
+      readdirSync(join(d.dir, 'updates')).filter((n) => n.startsWith('.tmp-')),
+      [],
+      'no temporary file is left',
+    )
+    assertEqual((await d.coldLaunch()).ran, id, 'the release runs')
+    const rows = await ua.insights(platform)
+    assertEqual(
+      [sumRows(rows, id, 'downloaded'), sumRows(rows, id, 'downloaded', reason)],
+      [1, 1],
+      `one download, counted with the reason "${reason}"`,
+    )
+  }
+
+  await check("a patched update: the CLI's patch step, the server's offer, and no bundle download", async () => {
+    const { ua, phone: d, first } = await setup('small-fix')
+    const bundle = fix(first.bundle)
+    const said: string[] = []
+    const patches = await makePatches({ fetch, out: (line: string) => said.push(line) } as unknown as Context, {
+      root: dir,
+      config: { appId: ua.appId, server: server.url, console: server.consoleUrl } as TorqConfig,
+      channel: ua.channel,
+      token: server.token,
+      privatePem: ua.privatePem,
+      targets: [{ platform, frameworkId: ua.frameworkId(platform), bundle }],
+      off: false,
+    })
+    const offer = patches.get(platform)?.[first.id]
+    assert(offer !== undefined, `the CLI made no patch: ${said.join(' | ')}`)
+    const id = await ua.publish(platform, { bundle, patches: patches.get(platform) })
+    await proxy.reset()
+    assertEqual((await d.checkForUpdate()).result.status, 'ready', 'result')
+    assertEqual(
+      [await proxy.count(offer.sha256), await proxy.count(await sha256Hex(bundle))],
+      [1, 0],
+      'the patch and no bundle',
+    )
+    const lines = d.patchLog()
+    assert(lines.length === 1 && lines[0]?.startsWith('TorqPatch patch '), `log: ${lines.join(' | ')}`)
+    await staged(ua, d, id, bundle, 'patch')
+    return `patch ${offer.size} bytes for a bundle of ${bundle.length}`
+  })
+
+  await check('a first update patched from the bundle inside the store build', async () => {
+    const ua = await app('embedded')
+    const embedded = hermesBundle(256 * 1024)
+    const path = join(dir, 'embedded.hbc')
+    await writeFile(path, embedded)
+    const d = phone(ua, 'embedded', { embeddedBundle: path })
+    assertEqual((await d.coldLaunch()).actions, ['none'], "the binary's first launch")
+    const bundle = fix(embedded)
+    // Publish makes no entry for a store build yet, so this one is made here, under the key the server looks up.
+    const offer = await diff(embedded, bundle)
+    const id = await ua.publish(platform, { bundle, patches: { 'build:1.0.0': offer } })
+    await proxy.reset()
+    await d.coldLaunch({ check: false })
+    assertEqual((await d.checkForUpdate()).result.status, 'ready', 'result')
+    assertEqual(
+      [await proxy.count(offer.sha256), await proxy.count(await sha256Hex(bundle))],
+      [1, 0],
+      'the patch and no bundle',
+    )
+    await staged(ua, d, id, bundle, 'patch')
+  })
+
+  type Fault = {
+    reason: string
+    what: string
+    /** Requests for the patch the server sees: none when the try ends before one, or the device plays the answer. */
+    asked: 0 | 1
+    device?: Partial<DeviceOptions>
+    patch?: (base: Uint8Array, target: Uint8Array<ArrayBuffer>) => Promise<PatchOffer>
+    break?: (d: Device, offer: PatchOffer, firstId: string) => Promise<void> | void
+  }
+  const faults: Fault[] = [
+    {
+      reason: 'patch:base',
+      what: 'the held bundle was damaged',
+      asked: 0,
+      break: async (d, _, firstId) => {
+        const bytes = readFileSync(updateFile(d, firstId))
+        bytes[2000] = (bytes[2000] as number) ^ 1
+        await writeFile(updateFile(d, firstId), bytes)
+      },
+    },
+    {
+      reason: 'patch:network',
+      what: 'the connection ends half way',
+      asked: 1,
+      break: (d, o) => void (d.cut = [o.sha256]),
+    },
+    {
+      reason: 'patch:server',
+      what: 'the server answers 404',
+      asked: 0,
+      break: (d, o) => void (d.notFound = [o.sha256]),
+    },
+    { reason: 'patch:transfer', what: 'the body is damaged', asked: 1, break: (d, o) => void (d.tamper = [o.sha256]) },
+    {
+      reason: 'patch:format',
+      what: 'the patch is not TQP1',
+      asked: 1,
+      patch: async (base) => {
+        const bytes = new Uint8Array(randomBytes(500))
+        return { sha256: await storePatch(bytes), base: await sha256Hex(base), size: bytes.length }
+      },
+    },
+    {
+      reason: 'patch:hash',
+      what: 'the patch builds other bytes',
+      asked: 1,
+      patch: (base, target) => diff(base, fix(target)),
+    },
+    { reason: 'patch:storage', what: 'a write fails', asked: 1, break: (d) => void (d.patchFault = 'storage') },
+    { reason: 'patch:time', what: 'the time limit passes', asked: 0, device: { patchTimeMs: 0 } },
+    {
+      reason: 'patch:error',
+      what: 'the decoder runs out of memory',
+      asked: 1,
+      break: (d) => void (d.patchFault = 'error'),
+    },
+  ]
+  for (const fault of faults) {
+    const name = fault.reason.slice('patch:'.length)
+    await check(`${fault.reason}: ${fault.what}, and the same check takes the full bundle`, async () => {
+      const { ua, phone: d, first } = await setup(name, fault.device)
+      const bundle = fix(first.bundle)
+      const offer = await (fault.patch ?? diff)(first.bundle, bundle)
+      const id = await ua.publish(platform, { bundle, patches: { [first.id]: offer } })
+      await fault.break?.(d, offer, first.id)
+      await proxy.reset()
+      assertEqual((await d.checkForUpdate()).result.status, 'ready', 'result')
+      assertEqual(
+        [await proxy.count(offer.sha256), await proxy.count(await sha256Hex(bundle))],
+        [fault.asked, 1],
+        'requests for the patch and the bundle',
+      )
+      const lines = d.patchLog()
+      assert(lines.length === 1 && lines[0]?.startsWith(`TorqPatch ${fault.reason} `), `log: ${lines.join(' | ')}`)
+      d.cut = []
+      d.notFound = []
+      d.tamper = []
+      d.patchFault = null
+      await staged(ua, d, id, bundle, fault.reason)
+    })
+  }
+
+  await check('patch:died: the process ends mid-rebuild, and the next check takes the full bundle', async () => {
+    const { ua, phone: d, first } = await setup('died')
+    const bundle = fix(first.bundle)
+    const offer = await diff(first.bundle, bundle)
+    const id = await ua.publish(platform, { bundle, patches: { [first.id]: offer } })
+    d.patchFault = 'die'
+    // The check fails with the process: the harness's store is a child process, and it is gone.
+    await d.checkForUpdate().catch(() => {})
+    let gone = false
+    try {
+      d.state()
+    } catch {
+      gone = true
+    }
+    assert(gone, 'the device process ended')
+    assertEqual([onDisk(d).patch.id, onDisk(d).patch.reason], [id, 'patch:died'], 'the note on disk')
+    const left = readdirSync(join(d.dir, 'updates')).filter((n) => n.startsWith('.tmp-'))
+    assert(left.length > 0, 'the rebuild left a temporary file')
+    d.newProcess()
+    assertEqual((await d.coldLaunch({ check: false })).ran, first.id, 'the running release is untouched')
+    assertEqual([onDisk(d).rejected, onDisk(d).failed], [[], []], 'nothing held against a release')
+    await proxy.reset()
+    assertEqual((await d.checkForUpdate()).result.status, 'ready', 'result')
+    assertEqual(
+      [await proxy.count(offer.sha256), await proxy.count(await sha256Hex(bundle))],
+      [0, 1],
+      'no second try: the bundle only',
+    )
+    assertEqual(d.patchLog(), [], 'no try')
+    await staged(ua, d, id, bundle, 'patch:died')
+  })
+
+  await check('a build without the patch method downloads the bundle, and no reason is counted', async () => {
+    const { ua, phone: d, first } = await setup('old', { noPatchMethod: true })
+    const bundle = fix(first.bundle)
+    const offer = await diff(first.bundle, bundle)
+    const id = await ua.publish(platform, { bundle, patches: { [first.id]: offer } })
+    await proxy.reset()
+    assertEqual((await d.checkForUpdate()).result.status, 'ready', 'result')
+    assertEqual(
+      [await proxy.count(offer.sha256), await proxy.count(await sha256Hex(bundle))],
+      [0, 1],
+      'the bundle only',
+    )
+    await staged(ua, d, id, bundle, '')
+  })
+}
+
+/**
+ * The whole path with a real app: two `torq publish` runs, and a phone on the first release patches its way to the
+ * second.
+ */
+async function patchPublishScenario(platform: Platform, cli: CliWorld): Promise<void> {
+  setCheckPrefix(platform)
+  await check('torq publish of a two-line change stores a patch, and a phone applies it', async () => {
+    // Whatever earlier scenarios left live is stopped, so the phone is offered only these two releases.
+    await cli.rollbackEmbedded(platform)
+    const d = newDevice(platform, 'patch-publish')
+    // Its check reports the framework id, without which publish refuses.
+    await d.coldLaunch()
+    const entry = join(cli.root, (await readAppJson(cli.root)).entry)
+    const before = await readFile(entry, 'utf8')
+    // The app's own part of the bundle is a few KB, too small for a patch to be worth keeping, so it gets data gzip
+    // can't shrink. The second release is the first with two lines more.
+    const data = `${before}\nconsole.log('${randomBytes(96 * 1024).toString('base64')}')\n`
+    let r1: string
+    let out: string
+    try {
+      await writeFile(entry, data)
+      r1 = await cli.publish(platform, { message: 'e2e patch base' })
+      await writeFile(entry, `${data}\nconsole.log('torq e2e: a two-line change')\n`)
+      out = (await cli.mustTorq(['publish', '--platform', platform])).stdout
+    } finally {
+      await writeFile(entry, before)
+    }
+    const r2 = /Published \w+ release (?:v\d+ \()?([0-9a-f-]{36})/.exec(out)?.[1] as string
+    const releases = await cli.releases(platform)
+    // The store learns the embedded bytecode version when the process starts.
+    d.options.hermesVersion = hermesVersion(await bundleOf(server, releases.find((r) => r.id === r1) as Release))
+
+    // The phone takes the first release whole, as a phone that was offered it before the second did.
+    await cli.rollout(r2, 'stop')
+    await d.coldLaunch({ check: false })
+    assertEqual((await d.checkForUpdate()).result.status, 'ready', 'the base release')
+    assertEqual((await d.coldLaunch({ check: false })).ran, r1, 'the base release runs')
+    await cli.rollout(r2, 'resume')
+
+    const line = out.split('\n').find((l) => l.startsWith(`${platform}: Patches:`)) ?? ''
+    assert(line.includes('stored'), `publish said: ${out}`)
+    await d.coldLaunch({ check: false })
+    assertEqual((await d.checkForUpdate()).result.status, 'ready', 'result')
+    assertEqual(d.state().pending?.id, r2, 'pending')
+    const log = d.patchLog().join(' | ')
+    assert(log.startsWith('TorqPatch patch '), `log: ${log}`)
+    assertEqual((await d.coldLaunch()).ran, r2, 'the patched release runs')
+    assertEqual(sumRows(await cli.insights(platform), r2, 'downloaded', 'patch'), 1, 'counted as patched')
+    await cli.rollbackEmbedded(platform)
+    return `${line.trim()}; ${log}`
+  })
 }
 
 async function errorLimitCheck(): Promise<void> {
@@ -4484,6 +4825,14 @@ async function main(): Promise<void> {
       await simScenario(server)
     } else if (only === 'assets') {
       for (const platform of PLATFORMS) await assetsScenario(platform)
+    } else if (only === 'patches') {
+      for (const platform of PLATFORMS) await scoped(() => patchScenario(platform))
+      if (source.kind === 'app') {
+        await initTorq(source.root, server)
+        const cli = await CliWorld.create(server, source.root)
+        world = cli
+        for (const platform of PLATFORMS) await scoped(() => patchPublishScenario(platform, cli))
+      }
     } else if (only === 'notifications') {
       world = await SyntheticWorld.create(server)
       // An app is known to the notification routes once it has a release.
@@ -4502,6 +4851,9 @@ async function main(): Promise<void> {
       for (const platform of PLATFORMS) await scoped(() => platformFlow(platform))
       for (const platform of PLATFORMS) await scoped(() => reactNativeScenario(platform))
       for (const platform of PLATFORMS) await scoped(() => assetsScenario(platform))
+      for (const platform of PLATFORMS) await scoped(() => patchScenario(platform))
+      if (world instanceof CliWorld)
+        for (const platform of PLATFORMS) await scoped(() => patchPublishScenario(platform, world as CliWorld))
       await notificationsScenarios()
       if (world instanceof CliWorld) await scoped(() => rotationScenario(world as CliWorld))
       await errorLimitCheck()

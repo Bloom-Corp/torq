@@ -18,6 +18,7 @@ import {
   type PutRampRequest,
   type Ramp,
   type RampsResponse,
+  type ReleasePatches,
   type Release,
 } from 'torq-protocol'
 import { buildCwd } from '../../packages/torq-cli/src/bundle/build'
@@ -416,6 +417,15 @@ export interface SyntheticOptions {
   keys?: { keyId: string; privatePem: string; publicKeys: string[] }
 }
 
+/** `size` bytes with a Hermes header and random content, which gzip can't shrink. */
+export function hermesBundle(size: number): Uint8Array<ArrayBuffer> {
+  const bundle = new Uint8Array(size)
+  crypto.getRandomValues(bundle.subarray(0, Math.min(size, 65536)))
+  for (let at = 65536; at < size; at += 65536) crypto.getRandomValues(bundle.subarray(at, Math.min(size, at + 65536)))
+  bundle.set([0xc6, 0x1f, 0xbc, 0x03, 0xc1, 0x03, 0x19, 0x1f, 96, 0, 0, 0])
+  return bundle
+}
+
 /**
  * Releases signed with a generated key, bundles that only carry a Hermes header. For runs without a NitroUI app, and
  * for React Native apps, whose releases the harness cannot build.
@@ -475,6 +485,10 @@ export class SyntheticWorld extends HttpWorld implements World {
 
   frameworkId(platform: Platform): string {
     return this.ids[platform]
+  }
+  /** The release signing key, for the CLI's patch step, which checks its bases against it. */
+  get privatePem(): string {
+    return this.keys.privatePem
   }
   classes(): string[] {
     // A React Native release requires no classes or images (react-native.md, section 8).
@@ -538,12 +552,13 @@ export class SyntheticWorld extends HttpWorld implements World {
       stopped?: boolean
       assets?: { sha256: string; size: number }
       fonts?: string[]
+      /** The bundle to release; a new 256-byte one without it. */
+      bundle?: Uint8Array
+      patches?: ReleasePatches
     } = {},
   ): Promise<string> {
     const id = Bun.randomUUIDv7()
-    const bundle = new Uint8Array(256)
-    bundle.set([0xc6, 0x1f, 0xbc, 0x03, 0xc1, 0x03, 0x19, 0x1f, 96, 0, 0, 0])
-    bundle.set(randomBytes(200), 12)
+    const bundle = options.bundle ?? hermesBundle(256)
     const manifest: Manifest = {
       v: 1,
       id,
@@ -566,6 +581,7 @@ export class SyntheticWorld extends HttpWorld implements World {
     form.set('signature', await signManifest(text, this.keys.privatePem))
     if (options.stopped) form.set('stopped', '1')
     else form.set('rolloutPercent', String(options.rollout ?? 100))
+    if (options.patches) form.set('patches', JSON.stringify(options.patches))
     form.set('bundle', new Blob([bundle]), 'main.hbc')
     await adminJson(this.server, '/v1/admin/releases', { method: 'POST', body: form })
     return id

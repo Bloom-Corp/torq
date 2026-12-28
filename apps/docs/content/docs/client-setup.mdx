@@ -356,7 +356,7 @@ The call is synchronous and not part of `useTorq()`, which would re-render on ev
 
 | Code | Step | Meaning |
 | --- | --- | --- |
-| `network` | `download` | No connection, the 10-second timeout, or a download that was cut off. |
+| `network` | `download` | No connection, a timeout, or a download that was cut off. [How long a download may take](/docs/how-it-works#how-long-a-download-may-take). |
 | `server` | `download` | The server answered the download with an error status, such as 404 or 500. |
 | `invalid` | `verify` | The manifest could not be read. |
 | `incompatible` | `verify` | The build lacks a class, image or font the update needs, or the update is for another framework. |

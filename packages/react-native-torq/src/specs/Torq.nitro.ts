@@ -31,6 +31,20 @@ export interface Torq extends HybridObject<{ ios: 'swift'; android: 'kotlin' }> 
     frameworkId: string,
     deadlineMs: number,
   ): Promise<string>
+  /**
+   * `downloadUpdate`, trying a patch first: the answer's `patch` is the file's hash, the hash of the bundle it starts
+   * from and its size. When the patch fails, the full bundle follows in the same call. The same answers.
+   */
+  downloadUpdatePatched(
+    manifest: string,
+    signature: string,
+    url: string,
+    frameworkId: string,
+    deadlineMs: number,
+    patchSha256: string,
+    patchBase: string,
+    patchSize: number,
+  ): Promise<string>
   /** The loaded release's placement as JSON, or "" for the embedded bundle and for a release with no asset list. */
   getLoadedAssets(): string
   resetToEmbedded(): void

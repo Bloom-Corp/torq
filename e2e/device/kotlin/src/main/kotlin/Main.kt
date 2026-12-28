@@ -1,7 +1,9 @@
 import com.margelo.nitro.torq.TorqAssets
 import com.margelo.nitro.torq.TorqConfig
+import com.margelo.nitro.torq.TorqDisk
 import com.margelo.nitro.torq.TorqEnvironment
 import com.margelo.nitro.torq.TorqFetched
+import com.margelo.nitro.torq.TorqPatch
 import com.margelo.nitro.torq.TorqRequest
 import com.margelo.nitro.torq.TorqStore
 import com.margelo.nitro.torq.TorqVerify
@@ -25,6 +27,12 @@ private var store: TorqStore? = null
 @Volatile private var clockMs: Long? = null
 @Volatile private var tamper: Set<String> = emptySet()
 @Volatile private var notFound: Set<String> = emptySet()
+// Patch updates: `cut` names the hashes whose body ends after its first half with an error, and `patchFault` makes the
+// next patch try fail: `storage` (a write fails), `error` (out of memory in the decoder) or `die` (the process ends
+// mid-rebuild).
+@Volatile private var cut: Set<String> = emptySet()
+@Volatile private var patchFault: String? = null
+private val patchLog = java.util.Collections.synchronizedList(mutableListOf<String>())
 
 private fun hashes(request: JSONObject, key: String): Set<String> =
   request.optJSONArray(key)?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } ?: emptySet()
@@ -33,6 +41,8 @@ private fun applyContext(request: JSONObject) {
   clockMs = if (request.has("nowMs")) request.getLong("nowMs") else null
   tamper = hashes(request, "tamper")
   notFound = hashes(request, "notFound")
+  cut = hashes(request, "cut")
+  patchFault = if (request.isNull("patchFault")) null else request.getString("patchFault")
 }
 
 /** The production download, with the two hooks. The object's hash is the last part of its path. */
@@ -62,6 +72,18 @@ private fun fetchRequest(request: TorqRequest): TorqFetched {
   val hash = request.url.substringAfterLast('/')
   if (hash in notFound) return TorqFetched(404, { null }, {})
   val fetched = TorqAssets.httpRequest(request)
+  if (hash in cut && fetched.status == 200) {
+    var sent = false
+    return TorqFetched(
+      200,
+      {
+        if (sent) throw java.io.IOException("cut")
+        sent = true
+        fetched.next()?.let { it.copyOf(it.size / 2) }
+      },
+      fetched.close,
+    )
+  }
   if (hash !in tamper || fetched.status != 200) return fetched
   var flipped = false
   return TorqFetched(
@@ -90,6 +112,7 @@ private fun handle(request: JSONObject): Any? {
       val fonts = (request.optJSONArray("fonts") ?: JSONArray()).let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }
       val version = if (request.isNull("hermesVersion")) null else request.getInt("hermesVersion")
       val today = request.getString("today")
+      val embedded = if (request.has("embeddedBundle")) request.getString("embeddedBundle") else null
       store =
         TorqStore(
           TorqEnvironment(
@@ -105,6 +128,23 @@ private fun handle(request: JSONObject): Any? {
             // `onStoreThread` keeps its default: this program calls the store synchronously from one thread.
             fetchObject = ::fetchObject,
             fetchRequest = ::fetchRequest,
+            embeddedBundle = { embedded?.let { File(it).inputStream() } },
+            log = { patchLog.add(it) },
+            threadCpuNanos = { java.lang.management.ManagementFactory.getThreadMXBean().currentThreadCpuTime },
+            patchTimeMs = if (request.has("patchTimeMs")) request.getInt("patchTimeMs") else TorqPatch.TIME_LIMIT_MS,
+            disk =
+              TorqDisk(
+                write = { out, piece ->
+                  if (patchFault == "storage") throw java.io.IOException("no space left")
+                  out.write(piece)
+                },
+              ),
+            patchPiece = { next ->
+              if (patchFault == "error") throw OutOfMemoryError("no memory")
+              val piece = next()
+              if (patchFault == "die") Runtime.getRuntime().halt(9)
+              piece
+            },
           ),
         )
       return true
@@ -139,6 +179,13 @@ private fun handle(request: JSONObject): Any? {
         s, request.getString("manifest"), request.getString("signature"), request.getString("url"),
         request.getString("frameworkId"), request.getInt("deadlineMs"),
       )
+    "downloadUpdatePatched" ->
+      TorqAssets.downloadUpdatePatched(
+        s, request.getString("manifest"), request.getString("signature"), request.getString("url"),
+        request.getString("frameworkId"), request.getInt("deadlineMs"),
+        TorqPatch.Offer(request.getString("patchSha256"), request.getString("patchBase"), request.getDouble("patchSize")),
+      )
+    "patchLog" -> JSONArray(patchLog.toList())
     "getAnnouncements" -> s.announcementsJson()
     "setAnnouncements" -> s.setAnnouncements(request.getString("json"))
     "dismissAnnouncement" -> s.dismissAnnouncement(request.getString("id"))

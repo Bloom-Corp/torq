@@ -385,8 +385,9 @@ by the wait, at most 10 seconds. That errs towards rolling back, which is the di
 allows; the risk is listed below.
 
 **Values.** A `waitOnLaunch` that is not a finite number, or is 0 or less, turns the wait off. Values above 10,000 are
-treated as 10,000. The cap covers the whole wait (request, download and staging); the request and the download keep
-their own 10-second timeouts and can run on after the wait ends. Worst case: one wait of `ms`; after a failing update or a
+treated as 10,000. The cap covers the whole wait (request, download and staging); the request keeps its own 10-second
+timeout, the download its own longer limit (hardening-0.5.md, change 1b), and both can run on after the wait ends.
+Worst case: one wait of `ms`; after a failing update or a
 server rollback, two waits of `ms` plus a reload.
 
 **No loop.** The runtime the wait restarts into for an update does not wait, and a restart happens only when this runtime's own
@@ -517,7 +518,7 @@ once. Before, that call made the update count as failed. The changelog says so.
 | Errors while waiting | The time in which an early error rolls an update back grows by up to 10 seconds | Accepted: it errs towards rollback. Docs recommend a short wait and a simple `fallback`. |
 | Two waits | Up to 20 seconds of fallback | Only after a `js_error` rollback or a server rollback; capped at 10 seconds per wait; after a server rollback the second wait is one short request. |
 | Two restarts in a row | The second `beginLaunch()` marks the new update failed | One scheduled restart per runtime. |
-| A response body stalls | The check stays `checking` and later calls share its promise | The 10-second timeout covers reading the body, not just the headers. |
+| A response body stalls | The check stays `checking` and later calls share its promise | The timeouts cover reading the body, not just the headers: 10 seconds for the launch request, 30 seconds without data for a download (hardening-0.5.md, change 1b). |
 | An accidental `--critical` | Apps prompt people to restart | Pause or stop the release; republish without the flag. Documented under `--critical`. |
 | A device skips a critical release | The urgent fix arrives without the mark | Accepted for now (Alternative F); the docs say to keep publishing with `--critical` while the issue lasts. |
 | An update with the new JavaScript changes the framework id | `torq publish` refuses it for that app | Only React exports the SDK already uses; checked during verification, pinned and unpinned. |
@@ -674,7 +675,8 @@ merges second rebases its `CHANGELOG.md` line. Each one builds and passes the ch
     `pending`; `markHealthy` confirms `current`. Move `launchHarness`, `json`, `reply`, `envelope` and `update` here
     from `test/launch.test.ts`.
 *   `test/launch.test.ts` (Modify): the rename; one test per row of the code-path table in item 1; `whenHealthy` before
-    and after the mark, and never on a failed window; a body that stalls past 10 seconds is `network`.
+    and after the mark, and never on a failed window; a body that stalls past its limit is `network`: 10 seconds for the
+    launch request, longer for the bundle (hardening-0.5.md, change 1b).
 *   `test/feedback.test.ts` (Modify): follow the rename.
 *   `test/updateStore.test.ts` (Create), one test each:
     *   each row of the status table in "The update store";

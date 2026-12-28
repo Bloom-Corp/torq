@@ -6,7 +6,7 @@ public enum TorqModuleAPI {
   public static func state() -> String { Torq.onStore { Torq.store?.stateJson() ?? "{}" } }
 
   /// The framework id is the binary's own, never the one JavaScript passes (design, section 2); so are the ones of
-  /// `stageUpdate`, `fetchAssets` and `downloadUpdate`.
+  /// `stageUpdate`, `fetchAssets`, `downloadUpdate` and `downloadUpdatePatched`.
   public static func markHealthy(ranUpdateId: String?, frameworkId _: String) -> Bool {
     guard let own = Torq.binaryFrameworkId() else { return false }
     return Torq.onStore { Torq.store?.markHealthy(ranUpdateId: ranUpdateId, frameworkId: own) ?? false }
@@ -55,6 +55,18 @@ public enum TorqModuleAPI {
     return TorqAssets.downloadUpdate(
       store: store, manifest: manifest, signature: signature, url: url, frameworkId: own,
       deadlineMs: TorqAssets.deadline(fromJavaScript: deadlineMs))
+  }
+
+  /// `downloadUpdatePatched`: as `downloadUpdate`, trying the answer's patch first.
+  public static func downloadUpdatePatched(
+    manifest: String, signature: String, url: String, frameworkId _: String, deadlineMs: Double, patchSha256: String,
+    patchBase: String, patchSize: Double
+  ) -> String {
+    guard let own = Torq.binaryFrameworkId(), let store = Torq.onStore({ Torq.store }) else { return "invalid" }
+    return TorqAssets.downloadUpdatePatched(
+      store: store, manifest: manifest, signature: signature, url: url, frameworkId: own,
+      deadlineMs: TorqAssets.deadline(fromJavaScript: deadlineMs),
+      patch: TorqPatch.Offer(sha256: patchSha256, base: patchBase, size: patchSize))
   }
 
   /// `getLoadedAssets`: the loaded release's placement as JSON, or "".

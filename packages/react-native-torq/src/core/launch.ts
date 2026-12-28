@@ -11,6 +11,13 @@ import type { LaunchResponse, TorqEvent, TorqLaunchNative, TorqState } from './t
 
 export const HEALTHY_AFTER_MS = 5000
 export const LAUNCH_TIMEOUT_MS = 10000
+/** The whole bundle, on a binary that stops a silent connection itself: the total an asset file has on iOS. */
+export const DOWNLOAD_TIMEOUT_MS = 600_000
+/**
+ * The whole bundle where a silent connection may only end at the deadline: an older Android binary, and `fetch`. A 3 MB
+ * bundle fits at 0.5 Mbps.
+ */
+export const UNCAPPED_DOWNLOAD_TIMEOUT_MS = 60_000
 const MAX_EVENTS_PER_LAUNCH = 40
 const MAX_FAILED_UPDATE_IDS = 50
 /** What a manifest without `framework` means: the protocol default. */
@@ -303,7 +310,7 @@ function eventForRequest(event: TorqEvent): TorqEvent {
 class NetworkFailure extends Error {}
 
 /**
- * Sends the request and runs `read` on the response, all inside one 10-second timer: a body that stalls counts too. Any
+ * Sends the request and runs `read` on the response, all inside one timer of `ms`: a body that stalls counts too. Any
  * failure of the request or of `read` rejects with `NetworkFailure`, so `read` must only read, never judge.
  */
 async function fetchWithTimeout<T>(
@@ -311,6 +318,7 @@ async function fetchWithTimeout<T>(
   url: string,
   init: any,
   read: (response: any) => Promise<T>,
+  ms = LAUNCH_TIMEOUT_MS,
 ): Promise<T> {
   const set: (callback: () => void, ms: number) => unknown = options.setTimeout ?? globalThis.setTimeout
   const clear: (handle: any) => void = options.clearTimeout ?? globalThis.clearTimeout
@@ -323,7 +331,7 @@ async function fetchWithTimeout<T>(
     controller.abort()
     // A body that ignores the abort must still end the check.
     expire(new NetworkFailure('timeout'))
-  }, LAUNCH_TIMEOUT_MS)
+  }, ms)
   try {
     return await Promise.race([
       (async () => read(await options.fetch(url, { ...init, signal: controller.signal })))(),
@@ -675,7 +683,7 @@ async function stageOffered(
     progress.step = 'stage'
     if (hasDownloadUpdate(native)) {
       // Native answers `same` for the running release before any request.
-      return downloadedNatively(await downloadNatively(options, server, answer), manifest, label)
+      return downloadedNatively(await downloadNatively(options, state.config, server, answer), manifest, label)
     }
     const reason = stage(options, answer, new ArrayBuffer(0))
     if (reason === '') return { outcome: { kind: 'sameAsRunning' }, install: null }
@@ -697,7 +705,7 @@ async function stageOffered(
   }
   progress.step = 'download'
   if (hasDownloadUpdate(native))
-    return downloadedNatively(await downloadNatively(options, server, answer), manifest, label)
+    return downloadedNatively(await downloadNatively(options, state.config, server, answer), manifest, label)
   const download = await fetchWithTimeout(
     options,
     `${server}${answer.bundleUrl}`,
@@ -707,6 +715,8 @@ async function stageOffered(
       status: reply.status as unknown,
       bundle: reply.ok === true ? ((await reply.arrayBuffer()) as ArrayBuffer) : null,
     }),
+    // React Native's `fetch` shows no progress before the body is whole, so there is no idle limit to set here.
+    UNCAPPED_DOWNLOAD_TIMEOUT_MS,
   )
   if (download.bundle === null) {
     // torq.md counts an error status on the download as a network error; only the report tells it apart.
@@ -719,23 +729,42 @@ async function stageOffered(
   return { outcome: { ...failed(`staging:${reason}`), label }, install: installForStageReason(reason) }
 }
 
+/** The answer's patch, when it is well formed: two SHA-256 hashes and a whole number of at least 9. */
+function readPatch(value: unknown): { sha256: string; base: string; size: number } | null {
+  if (typeof value !== 'object' || value === null) return null
+  const { sha256, base, size } = value as Record<string, unknown>
+  const isHash = (hash: unknown): hash is string => typeof hash === 'string' && /^[0-9a-f]{64}$/.test(hash)
+  if (!isHash(sha256) || !isHash(base) || typeof size !== 'number' || !Number.isInteger(size) || size < 9) return null
+  return { sha256, base, size }
+}
+
 /**
- * Native `downloadUpdate`: checks the manifest, writes the bundle to disk up to its signed size and stages it. Answers
- * `''` (staged), `same`, `missing`, `server:<status>`, `network`, `storage`, or a staging reason. A throw is `threw`.
+ * Native `downloadUpdate`, or `downloadUpdatePatched` when the answer offers a patch and the binary has it: checks the
+ * manifest, writes the bundle to disk up to its signed size and stages it. Answers `''` (staged), `same`, `missing`,
+ * `server:<status>`, `network`, `storage`, or a staging reason. A throw is `threw`.
  */
 async function downloadNatively(
   options: LaunchCheckOptions,
+  config: TorqState['config'],
   server: string,
   answer: Extract<LaunchResponse, { action: 'update' }>,
 ): Promise<unknown> {
+  // Every iOS binary stops after 30 seconds without data. An Android one says so, else only the deadline stops it.
+  const idleStops = config.platform === 'ios' || config.downloadIdleLimit === true
   try {
-    return await options.native.downloadUpdate!(
+    const bundle = [
       answer.manifest,
       answer.signature,
       `${server}${answer.bundleUrl}`,
       options.frameworkId,
-      LAUNCH_TIMEOUT_MS,
-    )
+      idleStops ? DOWNLOAD_TIMEOUT_MS : UNCAPPED_DOWNLOAD_TIMEOUT_MS,
+    ] as const
+    const patch = readPatch(answer.patch)
+    // Checked each time: an update's JavaScript can be newer than the binary under it.
+    if (patch !== null && typeof options.native.downloadUpdatePatched === 'function') {
+      return await options.native.downloadUpdatePatched(...bundle, patch.sha256, patch.base, patch.size)
+    }
+    return await options.native.downloadUpdate!(...bundle)
   } catch {
     return 'threw'
   }

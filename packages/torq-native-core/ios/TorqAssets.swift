@@ -30,6 +30,12 @@ enum TorqFetchError: Error, Equatable {
   case timeout
 }
 
+/// How a downloaded file reaches the disk. Tests replace these to play a full disk, a short write or a failing sync.
+struct TorqDisk {
+  var write: (FileHandle, Data) throws -> Void = { handle, piece in try handle.write(contentsOf: piece) }
+  var sync: (FileHandle) throws -> Void = { handle in try handle.synchronize() }
+}
+
 /// One entry of an asset list.
 struct TorqAssetEntry: Equatable {
   var key: String
@@ -212,7 +218,9 @@ enum TorqAssets {
   /// `size`, so at most `size` bytes are ever written (counted after gzip is undone, which is what `next` hands out).
   /// A mismatch is `hash`, a read error (a timeout too) `network`, a write error `storage`; the file is deleted on every
   /// failure, and the caller owns it on success.
-  static func downloadToTemporary(_ fetched: TorqFetched, size: Int64, sha256: String, folder: URL) -> Temporary {
+  static func downloadToTemporary(
+    _ fetched: TorqFetched, size: Int64, sha256: String, folder: URL, disk: TorqDisk = TorqDisk()
+  ) -> Temporary {
     let temporary = folder.appendingPathComponent(".tmp-\(UUID().uuidString.lowercased())")
     guard FileManager.default.createFile(atPath: temporary.path, contents: nil),
       let handle = try? FileHandle(forWritingTo: temporary)
@@ -232,10 +240,10 @@ enum TorqAssets {
       // More bytes than the signed size is a mismatch; stop reading.
       if total > size { return .failure(.hash) }
       hasher.update(data: piece)
-      do { try handle.write(contentsOf: piece) } catch { return .failure(.storage) }
+      do { try disk.write(handle, piece) } catch { return .failure(.storage) }
     }
     guard total == size, hex(hasher.finalize()) == sha256 else { return .failure(.hash) }
-    do { try handle.synchronize() } catch { return .failure(.storage) }
+    do { try disk.sync(handle) } catch { return .failure(.storage) }
     finished = true
     return .file(temporary)
   }
@@ -264,7 +272,7 @@ enum TorqAssets {
   // MARK: The entry point
 
   /// Runs `body` on the store's thread and returns its result. `env.onStoreThread` runs the block before it returns.
-  private static func onStore<T>(_ store: TorqStore, _ body: () -> T) -> T {
+  static func onStore<T>(_ store: TorqStore, _ body: () -> T) -> T {
     var result: T?
     store.env.onStoreThread { result = body() }
     return result!
@@ -323,7 +331,7 @@ enum TorqAssets {
     return answer
   }
 
-  private static func serverBase(_ env: TorqEnvironment) -> String {
+  static func serverBase(_ env: TorqEnvironment) -> String {
     env.config.server.replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
   }
 
@@ -482,6 +490,26 @@ enum TorqAssets {
   static func downloadUpdate(
     store: TorqStore, manifest: String, signature: String, url: String, frameworkId: String, deadlineMs: Int
   ) -> String {
+    downloadBundle(
+      store: store, manifest: manifest, signature: signature, url: url, frameworkId: frameworkId,
+      deadlineMs: deadlineMs, patch: nil)
+  }
+
+  /// `downloadUpdatePatched`: as `downloadUpdate`, and it first tries to rebuild the bundle from `patch` and what the
+  /// device holds. The same answers: a patch that fails for any reason is followed by the full bundle in this call.
+  static func downloadUpdatePatched(
+    store: TorqStore, manifest: String, signature: String, url: String, frameworkId: String, deadlineMs: Int,
+    patch: TorqPatch.Offer
+  ) -> String {
+    downloadBundle(
+      store: store, manifest: manifest, signature: signature, url: url, frameworkId: frameworkId,
+      deadlineMs: deadlineMs, patch: patch)
+  }
+
+  private static func downloadBundle(
+    store: TorqStore, manifest: String, signature: String, url: String, frameworkId: String, deadlineMs: Int,
+    patch: TorqPatch.Offer?
+  ) -> String {
     lock.lock()
     defer { lock.unlock() }
     let env = store.env
@@ -493,6 +521,17 @@ enum TorqAssets {
     case .answer(let reason): return reason
     case .download(let offer): parsed = offer
     }
+    var deadline = deadlineMs
+    if let patch {
+      let started = DispatchTime.now().uptimeNanoseconds
+      if let file = rebuildFromPatch(
+        store: store, parsed: parsed, offer: patch, limitMs: min(deadlineMs, env.patchTimeMs))
+      {
+        return onStore(store) { store.stageFile(manifest: manifest, parsed: parsed, file: file, patch: "patch") }
+      }
+      // The full download has what is left of the call's own limit.
+      deadline = max(0, deadlineMs - Int((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000))
+    }
     // From here `fetching` is held, and every answer but `stageFile`'s empties it.
     func ended(_ answer: String) -> String {
       onStore(store) { store.endFetching() }
@@ -500,7 +539,7 @@ enum TorqAssets {
     }
     guard let target = URL(string: url) else { return ended("network") }
     let fetched: TorqFetched
-    do { fetched = try env.fetchRequest(TorqRequest(url: target, deadlineMs: deadlineMs)) } catch {
+    do { fetched = try env.fetchRequest(TorqRequest(url: target, deadlineMs: deadline)) } catch {
       return ended("network")
     }
     defer { fetched.close() }

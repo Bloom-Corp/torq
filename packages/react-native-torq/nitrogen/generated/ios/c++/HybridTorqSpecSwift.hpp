@@ -146,6 +146,14 @@ namespace margelo::nitro::torq::reactnative {
       auto __value = std::move(__result.value());
       return __value;
     }
+    inline std::shared_ptr<Promise<std::string>> downloadUpdatePatched(const std::string& manifest, const std::string& signature, const std::string& url, const std::string& frameworkId, double deadlineMs, const std::string& patchSha256, const std::string& patchBase, double patchSize) override {
+      auto __result = _swiftPart.downloadUpdatePatched(manifest, signature, url, frameworkId, std::forward<decltype(deadlineMs)>(deadlineMs), patchSha256, patchBase, std::forward<decltype(patchSize)>(patchSize));
+      if (__result.hasError()) [[unlikely]] {
+        std::rethrow_exception(__result.error());
+      }
+      auto __value = std::move(__result.value());
+      return __value;
+    }
     inline std::string getLoadedAssets() override {
       auto __result = _swiftPart.getLoadedAssets();
       if (__result.hasError()) [[unlikely]] {

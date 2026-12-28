@@ -652,7 +652,7 @@ Amended by [error-reports.md](error-reports.md): the `js_error@` reason form and
 #### Patch offers
 
 Added by [patch-updates.md](patch-updates.md), which has the whole feature. The server only passes on what publish
-recorded; no device applies a patch yet.
+recorded. A device whose SDK can apply a patch does (see "Native verification"); every other device ignores the field.
 
 An `update` answer may carry `"patch": { "sha256", "base", "size" }`: a patch that `GET /v1/bundles/<sha256>` serves,
 the SHA-256 of the bundle it starts from, and its length. The candidate read takes it from the release's `patches`
@@ -1366,8 +1366,11 @@ state.json
   "dismissedAnnouncements": [ "<id>", ... ],     // left out while empty; at most 50, oldest dropped
   "feedbackQueue": [ <queued report>, ... ],     // left out while empty; at most 5, oldest dropped
   "sentFeedback": [ <sent report>, ... ],        // left out while empty; at most 20, oldest dropped
-  "installReport": "<JSON text>"                 // left out while none; the last install report, as JavaScript
+  "installReport": "<JSON text>",                // left out while none; the last install report, as JavaScript
                                                  // wrote it. Native never parses it. See labels-check-reports.md
+  "patch":    { "id": "<id>", "reason": "patch:<why>" }
+                                                 // left out while none; a patch was tried for this release and it
+                                                 // is not staged yet. See patch-updates.md, section 6
 }
 ```
 
@@ -1527,6 +1530,17 @@ fails a check is deleted, and a staged one is renamed into `updates/<id>/main.hb
 answers and uses the same steps, so an id that is already `failed` is `failed_before` whatever its bytes are. It is the
 fallback for a binary whose native module has no `downloadUpdate`. `downloadUpdate` answers `''`, `same`, `missing` (a
 404), `server:<status>`, `network` (any read error, and the deadline), `storage`, `hash` and the other reasons above.
+The bundle's deadline is 600 seconds, and the request stops after 30 seconds without data (15 to connect on
+Android). On an Android binary without that idle limit, and on the `fetch` path, the whole download gets 60 seconds
+(hardening-0.5.md, change 1b).
+
+Amended by [patch-updates.md](patch-updates.md): when the launch answer offers a patch and the binary has the method,
+JavaScript calls `downloadUpdatePatched(manifest, signature, url, frameworkId, deadlineMs, patchSha256, patchBase,
+patchSize)`, which gives the same answers as `downloadUpdate`. After `beginBundleDownload` it may rebuild the bundle
+from the one the device holds and the patch, into the same temporary file, checked against the signed size and SHA-256
+as it is written; `stageFile` then runs as for a full download. A try that fails in any way, within its 15 seconds,
+says nothing about the release: the same call downloads the whole bundle. The rules for when a try is made, the
+`patch` field and the decoder are in patch-updates.md, sections 1, 6 and 7.
 
 If every check passes but writing the file fails, it returns `write_failed`.
 That is not a reason in the list above: it changes no state, queues no event and
@@ -1690,6 +1704,10 @@ Amended by [error-reports.md](error-reports.md): `TorqProvider` and `Torq.report
 
 Amended by [react-native.md](react-native.md): in a React Native app, the rejection tracker reports an unhandled
 rejection and never fails the update.
+
+Amended by [patch-updates.md](patch-updates.md): for an update whose answer has a well-formed `patch`, the launch check
+calls `downloadUpdatePatched` instead of `downloadUpdate` when the binary has it. It asks each time, because this
+JavaScript can run on an older binary.
 
 ```text
 <TorqProvider waitOnLaunch?={ms} fallback?={node}><App/></TorqProvider>
@@ -2009,7 +2027,8 @@ A static Nitro class, the same form as `nitro-ui-dev`'s `DevBundles`
 
 ```text
 static getState(): string                      // state.json plus native config, as JSON; the config
-                                                // includes signedAnswers and statementSeq
+                                                // includes signedAnswers and statementSeq, and on Android
+                                                // downloadIdleLimit (hardening-0.5.md, change 1b)
 static markHealthy(ranUpdateId: string | undefined, frameworkId: string): void
 static reportFailure(reason: string): void
 static rejectUpdate(manifest: string, reason: string): void
@@ -2504,6 +2523,9 @@ Amended by [error-reports.md](error-reports.md): numeric frames are accepted; up
 Amended by [update-assets.md](update-assets.md): asset dedup is adopted at the file level; the SQLite store and
 file-level diffs stay rejected.
 
+Amended by [patch-updates.md](patch-updates.md): a device may download a byte patch from the bundle it holds to the new
+one. The signed bundle is still the only thing that runs.
+
 The prior-art audit (`.egm/research/prior-art-audit.md`) looked at EAS Update,
 hot-updater, CodePush, Pushy, Shorebird and Capgo. These ideas were rejected:
 
@@ -2687,7 +2709,8 @@ See also [labels-check-reports.md](labels-check-reports.md), which adds `torq bi
     *   `torq binaries register` from CI for the exact build time (EAS): done in
         [binary-registration.md](binary-registration.md).
     *   Bundles from a custom-domain R2 bucket (Cloudflare R2 public buckets).
-    *   Hermes-aware byte patches built by the CLI (Pushy, EAS bundle diffing).
+    *   Byte patches built by the CLI (Pushy, EAS bundle diffing): done in [patch-updates.md](patch-updates.md). A
+        format that understands Hermes bytecode was rejected there (Alternative E).
     *   `torq promote` and group labels (EAS update groups).
     *   Apply a pending update on resume after a background threshold
         (CodePush).

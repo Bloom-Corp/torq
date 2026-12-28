@@ -9,7 +9,7 @@ import XCTest
 // does to the deadline.
 
 /// A loopback HTTP server on an `NWListener`. `respond` gets each connection and the request it sent (head and body).
-private final class LocalServer {
+final class LocalServer {
   private let listener: NWListener
   private let queue = DispatchQueue(label: "torq.local-server")
   private let lock = NSLock()
@@ -78,8 +78,12 @@ private final class LocalServer {
   }
 }
 
-private func send(_ connection: NWConnection, _ text: String, body: Data = Data(), close: Bool = false) {
-  connection.send(content: Data(text.utf8) + body, isComplete: close, completion: .contentProcessed { _ in })
+/// `close` ends the server's side of the connection after these bytes. That needs the stream context: `isComplete` on
+/// the default one ends a message and leaves a TCP connection open.
+func send(_ connection: NWConnection, _ text: String, body: Data = Data(), close: Bool = false) {
+  connection.send(
+    content: Data(text.utf8) + body, contentContext: .defaultStream, isComplete: close,
+    completion: .contentProcessed { _ in })
 }
 
 /// `gzip` of `count` zero bytes, made by the system's own tool.

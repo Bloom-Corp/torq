@@ -73,6 +73,10 @@ abstract class HybridTorqSpec: HybridObject() {
   
   @DoNotStrip
   @Keep
+  abstract fun downloadUpdatePatched(manifest: String, signature: String, url: String, frameworkId: String, deadlineMs: Double, patchSha256: String, patchBase: String, patchSize: Double): Promise<String>
+  
+  @DoNotStrip
+  @Keep
   abstract fun getLoadedAssets(): String
   
   @DoNotStrip

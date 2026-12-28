@@ -77,6 +77,12 @@ namespace margelo::nitro::torq {
     return __result;
   }
 
+  jni::local_ref<JTypedPromise<jni::local_ref<jni::JString>>> JHybridTorqSpec::downloadUpdatePatched(const jni::local_ref<jni::JString>& manifest, const jni::local_ref<jni::JString>& signature, const jni::local_ref<jni::JString>& url, const jni::local_ref<jni::JString>& frameworkId, jdouble deadlineMs, const jni::local_ref<jni::JString>& patchSha256, const jni::local_ref<jni::JString>& patchBase, jdouble patchSize) {
+    static const auto __method = JHybridTorqSpec::JavaPart::javaClassStatic()->getStaticMethod<jni::local_ref<JTypedPromise<jni::local_ref<jni::JString>>>(jni::alias_ref<jni::JString> /* manifest */, jni::alias_ref<jni::JString> /* signature */, jni::alias_ref<jni::JString> /* url */, jni::alias_ref<jni::JString> /* frameworkId */, jdouble /* deadlineMs */, jni::alias_ref<jni::JString> /* patchSha256 */, jni::alias_ref<jni::JString> /* patchBase */, jdouble /* patchSize */)>("downloadUpdatePatched_cxx");
+    auto __result = __method(JHybridTorqSpec::JavaPart::javaClassStatic(), manifest, signature, url, frameworkId, deadlineMs, patchSha256, patchBase, patchSize);
+    return __result;
+  }
+
   jni::local_ref<jni::JString> JHybridTorqSpec::getLoadedAssets() {
     static const auto __method = JHybridTorqSpec::JavaPart::javaClassStatic()->getStaticMethod<jni::local_ref<jni::JString>()>("getLoadedAssets_cxx");
     auto __result = __method(JHybridTorqSpec::JavaPart::javaClassStatic());
@@ -197,6 +203,7 @@ namespace margelo::nitro::torq {
       clazz.registerStaticHybridMethod("fetchAssets", &JHybridTorqSpec::fetchAssets);
       clazz.registerStaticHybridMethod("fetchLaunch", &JHybridTorqSpec::fetchLaunch);
       clazz.registerStaticHybridMethod("downloadUpdate", &JHybridTorqSpec::downloadUpdate);
+      clazz.registerStaticHybridMethod("downloadUpdatePatched", &JHybridTorqSpec::downloadUpdatePatched);
       clazz.registerStaticHybridMethod("getLoadedAssets", &JHybridTorqSpec::getLoadedAssets);
       clazz.registerStaticHybridMethod("readAssetFile", &JHybridTorqSpec::readAssetFile);
       clazz.registerStaticHybridMethod("resetToEmbedded", &JHybridTorqSpec::resetToEmbedded);

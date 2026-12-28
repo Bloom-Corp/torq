@@ -23,6 +23,7 @@ sourceSets {
       include(
         "TorqStore.kt",
         "TorqAssets.kt",
+        "TorqPatch.kt",
         "TorqVerify.kt",
         "TorqBase64.kt",
         "TorqLaunchRule.kt",

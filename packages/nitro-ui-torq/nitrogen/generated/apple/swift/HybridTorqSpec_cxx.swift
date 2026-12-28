@@ -231,6 +231,16 @@ public final class HybridTorqSpec_cxx {
     }
   }
 
+  public class func downloadUpdatePatched(manifest: String, signature: String, url: String, frameworkId: String, deadlineMs: Double, patchSha256: String, patchBase: String, patchSize: Double, __outResult: UnsafeMutableRawPointer) -> bridge.Result_void {
+    do {
+      let value = try HybridTorq.downloadUpdatePatched(manifest: manifest, signature: signature, url: url, frameworkId: frameworkId, deadlineMs: deadlineMs, patchSha256: patchSha256, patchBase: patchBase, patchSize: patchSize)
+      __outResult.initializeMemory(as: margelo.nitro.torq.swift_bridge.Promise_swift__String.self, repeating: value.toCpp(), count: 1)
+      return bridge.Result_void.withValue()
+    } catch {
+      return bridge.Result_void.withError(error.toCpp())
+    }
+  }
+
   public class func getLoadedAssets(__onResult: UnsafeRawPointer) -> bridge.Result_void {
     do {
       let value = try HybridTorq.getLoadedAssets()
