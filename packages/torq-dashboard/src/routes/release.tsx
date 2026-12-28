@@ -57,6 +57,7 @@ const ErrorGroupsSection = retryableLazy(() => loadErrorGroups().then((m) => ({ 
 const loadPanels = () => import('@/components/release-panels')
 const ReasonsPanel = retryableLazy(() => loadPanels().then((m) => ({ default: m.ReasonsPanel })))
 const RejectedPanel = retryableLazy(() => loadPanels().then((m) => ({ default: m.RejectedPanel })))
+const PatchLine = retryableLazy(() => loadPanels().then((m) => ({ default: m.PatchLine })))
 const AuditPanel = retryableLazy(() => loadPanels().then((m) => ({ default: m.AuditPanel })))
 const Details = retryableLazy(() => loadPanels().then((m) => ({ default: m.Details })))
 
@@ -613,6 +614,7 @@ export function Release() {
                 <Suspense fallback={<Panel aria-hidden="true" className="h-[88px]" />}>
                   <ReasonsPanel data={data} range={range} />
                   <RejectedPanel data={data} range={range} />
+                  <PatchLine data={data} range={range} />
                 </Suspense>
               </LazyBoundary>
             </Region>

@@ -1,4 +1,13 @@
-import { groupByRelease, summarize, type InsightsRow, type Platform, type ReleaseSummary } from 'torq-protocol'
+import {
+  groupByRelease,
+  patchCountsOf,
+  summarize,
+  wholeShare,
+  type InsightsRow,
+  type PatchCounts,
+  type Platform,
+  type ReleaseSummary,
+} from 'torq-protocol'
 import { intOption, platformOption, platformsOf, stringOption, stringsOption, type ParsedCommand } from '../args'
 import type { Context } from '../context'
 import { CliError } from '../errors'
@@ -27,7 +36,18 @@ const isSelfCheck = (row: InsightsRow): boolean => row.event === 'js_error' && !
 
 const percent = (value: number | null, digits = 1): string => (value === null ? 'n/a' : `${value.toFixed(digits)}%`)
 
-function summaryLines(s: ReleaseSummary): string[] {
+const withCommas = (n: number): string => n.toLocaleString('en-US')
+
+/** `patches: tried on 94 of 100 downloads (94%); 3 of those (3%) fell back to the full update: network 2, base 1` */
+function patchLine({ downloads, tried, fellBack, reasons }: PatchCounts): string {
+  const noun = downloads === 1 ? 'download' : 'downloads'
+  const head = `patches: tried on ${withCommas(tried)} of ${withCommas(downloads)} ${noun} (${wholeShare(tried, downloads)}%)`
+  if (fellBack === 0) return `${head}; none fell back to the full update`
+  const why = Object.entries(reasons).map(([reason, n]) => `${reason.replace('patch:', '')} ${withCommas(n)}`)
+  return `${head}; ${withCommas(fellBack)} of those (${wholeShare(fellBack, tried)}%) fell back to the full update: ${why.join(', ')}`
+}
+
+function summaryLines(s: ReleaseSummary, patches: PatchCounts | null): string[] {
   const lines: string[] = []
   if (!s.embedded) {
     lines.push(
@@ -38,6 +58,7 @@ function summaryLines(s: ReleaseSummary): string[] {
   }
   lines.push(`adoption on ${s.adoptionDay} (latest complete UTC day): ${percent(s.adoptionPercent)}`)
   lines.push(`active: ${s.activeDeviceDays} device-days`)
+  if (patches) lines.push(patchLine(patches))
   for (const warning of s.warnings) lines.push(`warning: ${warning}`)
   return lines
 }
@@ -86,7 +107,7 @@ export function formatInsights(
     const label = labels.get(releaseId)
     const heading = label === undefined ? releaseId : releaseHeading(platform ?? null, label, releaseId)
     blocks.push(
-      `${heading}\n${formatTable(['day', ...COUNTED, 'failure reasons', ...(hasRejected ? ['rejected reasons'] : [])], table)}\n${summaryLines(summary).join('\n')}`,
+      `${heading}\n${formatTable(['day', ...COUNTED, 'failure reasons', ...(hasRejected ? ['rejected reasons'] : [])], table)}\n${summaryLines(summary, patchCountsOf(releaseRows, releaseId)).join('\n')}`,
     )
   }
   if (days === 1) {
@@ -166,9 +187,14 @@ export async function runInsights(ctx: Context, parsed: ParsedCommand, now: Date
   if (parsed.values.json === true) {
     const result = platforms.map((platform) => {
       const rows = (byPlatform.get(platform) ?? []).filter(keep)
-      const releases = summarize(byPlatform.get(platform) ?? [], now).filter(
-        (s) => release === undefined || s.releaseId === release,
-      )
+      // `patches` is there only for a release that had a patch tried. Grouped once, not read through for each release.
+      const byRelease = groupByRelease(rows)
+      const releases = summarize(byPlatform.get(platform) ?? [], now)
+        .filter((s) => release === undefined || s.releaseId === release)
+        .map((s) => {
+          const patches = patchCountsOf(byRelease.get(s.releaseId) ?? [], s.releaseId)
+          return patches ? { ...s, patches } : s
+        })
       return { platform, channel, days, rows, releases }
     })
     const gate =

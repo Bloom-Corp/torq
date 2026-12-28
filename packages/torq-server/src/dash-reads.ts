@@ -2,6 +2,7 @@
 import {
   EVENT_ACTIONS,
   armCounts,
+  isPatchReason,
   latestCompleteDay,
   type AuditEntry,
   type AuditResponse,
@@ -435,8 +436,13 @@ function releaseDays(rows: { day: string; event: string; reason: string; count: 
   for (const row of rows) {
     const entry = byDay.get(row.day)
     if (!entry) continue
-    if (row.event === 'downloaded') entry.downloaded += row.count
-    else if (row.event === 'applied') entry.applied += row.count
+    if (row.event === 'downloaded') {
+      entry.downloaded += row.count
+      if (isPatchReason(row.reason)) {
+        entry.patches ??= {}
+        entry.patches[row.reason] = (entry.patches[row.reason] ?? 0) + row.count
+      }
+    } else if (row.event === 'applied') entry.applied += row.count
     else if (row.event === 'active') entry.active += row.count
     else if (row.event === 'js_error') entry.jsError += row.count
     else if (row.event === 'failed') {

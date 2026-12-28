@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { ReleaseResponse } from 'torq-protocol'
+import { wholeShare, type ReleaseResponse } from 'torq-protocol'
 import { BarList } from '@/components/bar-list'
 import { PanelError } from '@/components/notices'
 import { Panel } from '@/components/panel'
@@ -8,8 +8,8 @@ import { Bar } from '@/components/skeletons'
 import { copy } from '@/copy'
 import type { useAudit } from '@/lib/api'
 import { sentence, whoText } from '@/lib/audit'
-import { EMPTY, shortId } from '@/lib/format'
-import { lastDays, reasonShares, rejectedShares } from '@/lib/series'
+import { EMPTY, formatInt, shortId } from '@/lib/format'
+import { lastDays, patchTotals, reasonShares, rejectedShares } from '@/lib/series'
 
 /*
  * The release page's panels under the charts: the failure reasons, the rejected answers, the audit and the details.
@@ -54,6 +54,21 @@ export function RejectedPanel({ data, range }: { data: ReleaseResponse; range: n
         />
       </Panel>
     </section>
+  )
+}
+
+/** One line on what patches did in the range. Left out when none was tried. */
+export function PatchLine({ data, range }: { data: ReleaseResponse; range: number }) {
+  const counts = patchTotals(lastDays(data.days, range))
+  if (!counts) return null
+  const { downloads, tried, fellBack, reasons } = counts
+  const words = copy.release.patches
+  const why = Object.entries(reasons).map(([reason, n]) => words.reason(words.reasons[reason] ?? reason, formatInt(n)))
+  return (
+    <p className="t-secondary mt-3 [text-wrap:pretty]">
+      {words.tried(formatInt(tried), formatInt(downloads), downloads, wholeShare(tried, downloads))}
+      {fellBack === 0 ? words.none : words.fellBack(formatInt(fellBack), wholeShare(fellBack, tried), why.join(', '))}
+    </p>
   )
 }
 

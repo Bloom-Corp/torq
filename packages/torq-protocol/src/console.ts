@@ -150,6 +150,11 @@ export interface ReleaseDay {
   /** Failed events by reason. */
   reasons: Record<string, number>
   /**
+   * Downloaded events that have a patch reason, by reason (patch-updates.md, section 11). Part of `downloaded`, never
+   * added to it. Left out on a day with none.
+   */
+  patches?: Record<string, number>
+  /**
    * `answer_rejected` events by reason (protocol-v2.md). Its own list: a failure share is out of launches that applied an
    * update, and a rejection share is out of the rejections themselves, so the two are never merged.
    */

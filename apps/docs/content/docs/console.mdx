@@ -56,6 +56,8 @@ The release's details list its size, signing key, framework id, Hermes bytecode 
 
 A release published today has no count yet: no device has reported it on a complete day. Its tiles read **No count yet** instead of a zero. With fewer than 20 first launches the failure rate reads as counts, such as `3 of 11`, and says **Small sample**. A rate from so few launches would look exact and mean little.
 
+When a device tried a [patch](/docs/insights#patches) for the release, one line under **Failure reasons** says so for the range you picked: "Patches: tried on 3,940 of 4,210 downloads (94%); 118 of those (3%) fell back to the full update: installed file did not match (88), connection failed (30)." A device that fell back downloaded the full update instead and still got the release, so these are not failures. A release where no patch was tried has no line.
+
 The charts show downloads, healthy first launches, active devices and the failure rate. Pick 7, 14, 30 or 90 days; the page opens on 7, and the address keeps your choice. Days are UTC. The last two days are drawn dashed on a hatched band labelled **Still arriving**: devices report late, so those counts keep growing. Hover or tap a day to see its numbers, and press **Show as table** to read them as text.
 
 ## Experiments

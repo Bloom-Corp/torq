@@ -241,6 +241,27 @@ export const copy = {
       old_statement: 'Older server key statement',
       bad_signature: 'Signature did not match',
     } as Record<string, string>,
+    /** What patches did (patch-updates.md, section 11): one line in two parts. Shown only when one was tried. */
+    patches: {
+      tried: (tried: string, downloads: string, count: number, share: string) =>
+        `Patches: tried on ${tried} of ${downloads} ${count === 1 ? 'download' : 'downloads'} (${share}%)`,
+      none: '; none fell back to the full update.',
+      fellBack: (n: string, share: string, why: string) =>
+        `; ${n} of those (${share}%) fell back to the full update: ${why}.`,
+      reason: (words: string, n: string) => `${words} (${n})`,
+      reasons: {
+        'patch:base': 'installed file did not match',
+        'patch:network': 'connection failed',
+        'patch:server': 'server error',
+        'patch:transfer': 'wrong file received',
+        'patch:format': 'patch could not be read',
+        'patch:hash': 'patched file was wrong',
+        'patch:storage': 'could not save on the device',
+        'patch:time': 'took too long',
+        'patch:died': 'app closed while patching',
+        'patch:error': 'other error',
+      } as Record<string, string>,
+    },
     audit: 'Audit',
     viewAll: 'View all',
     details: 'Details',
