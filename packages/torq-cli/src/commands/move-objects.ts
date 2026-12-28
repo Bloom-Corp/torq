@@ -7,10 +7,11 @@ import { mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
 import { imageType } from 'torq-server/src/feedback'
 import { CliError } from '../errors'
+import { inPool } from '../pool'
 
 export interface StoredObject {
   bytes: Uint8Array
-  /** What R2 reports as the type; null or empty when it reports none. */
+  /** What R2 reports as the type; null or empty when it reports none, or was not asked (a SHA-256 or a map key). */
   contentType: string | null
 }
 
@@ -20,6 +21,9 @@ export interface ObjectStore {
   list(prefix: string): Promise<string[]>
   get(key: string): Promise<StoredObject | null>
 }
+
+/** Objects copied at once. Each is held whole: an asset or a map is at most 25 MiB, a bundle has no limit of its own. */
+const COPIES_AT_ONCE = 8
 
 export interface R2Credentials {
   accountId: string
@@ -56,8 +60,9 @@ export function realObjectStore(credentials: R2Credentials): ObjectStore {
     async get(key) {
       const file = client.file(key)
       try {
-        const info = await file.stat()
-        return { bytes: new Uint8Array(await file.arrayBuffer()), contentType: info.type || null }
+        // These keys say their own type, so the request that would ask R2 for it is left out.
+        const type = SHA256.test(key) || MAP_KEY.test(key) ? null : (await file.stat()).type || null
+        return { bytes: new Uint8Array(await file.arrayBuffer()), contentType: type }
       } catch (error) {
         if (error instanceof Error && /NoSuchKey|not found|404/i.test(`${error.name} ${error.message}`)) return null
         throw fail(`reading R2 object ${key}`, error)
@@ -110,7 +115,8 @@ export async function listStaged(objectsDir: string): Promise<string[]> {
 
 /**
  * Copies every R2 key that is not in `objectsDir` yet, hashing each bundle and asset against its name (and each map
- * against the last part of its key) before it is written. A mismatch stops the command. Safe to run again.
+ * against the last part of its key) before it is written. A mismatch stops the command: no new key is started, and the
+ * copies already running finish. Safe to run again.
  */
 export async function stageObjects(
   store: ObjectStore,
@@ -129,16 +135,16 @@ export async function stageObjects(
     await rm(join(root, name), { force: true })
     if (!name.endsWith(SIDECAR)) result.removed += 1
   }
-  for (const key of keys) {
+  await inPool(keys, COPIES_AT_ONCE, async (key) => {
     const problem = diskKeyProblem(key)
     if (problem !== null) {
       result.skipped.push({ key, reason: `the Docker server cannot store this key: ${problem}` })
-      continue
+      return
     }
     const file = resolve(root, key)
     if (!file.startsWith(root + sep)) {
       result.skipped.push({ key, reason: 'the key leaves the folder' })
-      continue
+      return
     }
     if (
       await stat(file).then(
@@ -147,7 +153,7 @@ export async function stageObjects(
       )
     ) {
       result.present += 1
-      continue
+      return
     }
     const object = await store.get(key)
     if (object === null) throw new CliError(`R2 object ${key} was listed but could not be read`)
@@ -162,12 +168,14 @@ export async function stageObjects(
     else contentType = object.contentType || null
     if (FEEDBACK_KEY.test(key) && contentType === null) {
       result.skipped.push({ key, reason: 'its content type is unknown, and a feedback screenshot needs one' })
-      continue
+      return
     }
     await writeObject(file, object.bytes, contentType)
     result.downloaded += 1
     if (result.downloaded % 100 === 0) progress(`  ${result.downloaded} objects copied`)
-  }
+  })
+  // Copies finish in any order; the warnings keep the order of the keys.
+  result.skipped.sort((a, b) => (a.key < b.key ? -1 : 1))
   return result
 }
 
