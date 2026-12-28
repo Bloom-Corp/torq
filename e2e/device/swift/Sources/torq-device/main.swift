@@ -22,11 +22,18 @@ var config: TorqConfig?
 var clockMs: Int64?
 var tamper: Set<String> = []
 var notFound: Set<String> = []
+// Patch updates: `cut` names the hashes whose body ends after its first half with an error, and `patchFault` makes the
+// next patch try fail: `storage` (a write fails), `error` (the decoder throws) or `die` (the process ends mid-rebuild).
+var cut: Set<String> = []
+var patchFault: String?
+var patchLog: [String] = []
 
 func applyContext(_ request: [String: Any]) {
   clockMs = (request["nowMs"] as? NSNumber)?.int64Value
   tamper = Set(request["tamper"] as? [String] ?? [])
   notFound = Set(request["notFound"] as? [String] ?? [])
+  cut = Set(request["cut"] as? [String] ?? [])
+  patchFault = request["patchFault"] as? String
 }
 
 /// The production download, with the two hooks. The object's hash is the last part of its path.
@@ -55,6 +62,18 @@ func fetchRequest(_ request: TorqRequest) throws -> TorqFetched {
   let hash = request.url.lastPathComponent
   if notFound.contains(hash) { return TorqFetched(status: 404, next: { nil }, close: {}) }
   let fetched = try TorqAssets.httpRequest(request)
+  if cut.contains(hash), fetched.status == 200 {
+    var sent = false
+    return TorqFetched(
+      status: 200,
+      next: {
+        if sent { throw URLError(.networkConnectionLost) }
+        sent = true
+        guard let piece = try fetched.next() else { return nil }
+        return Data(piece.prefix(piece.count / 2))
+      },
+      close: fetched.close)
+  }
   guard tamper.contains(hash), fetched.status == 200 else { return fetched }
   var flipped = false
   return TorqFetched(
@@ -105,6 +124,20 @@ func handle(_ request: [String: Any]) throws -> Any {
       framework: request["framework"] as? String ?? "nitro-ui")
     environment.fetchObject = fetchObject
     environment.fetchRequest = fetchRequest
+    let embedded = request["embeddedBundle"] as? String
+    environment.embeddedBundle = { embedded.map { URL(fileURLWithPath: $0) } }
+    environment.log = { patchLog.append($0) }
+    if let limit = request["patchTimeMs"] as? Int { environment.patchTimeMs = limit }
+    environment.disk.write = { handle, piece in
+      if patchFault == "storage" { throw CocoaError(.fileWriteOutOfSpace) }
+      try handle.write(contentsOf: piece)
+    }
+    environment.patchPiece = { next in
+      if patchFault == "error" { throw CocoaError(.featureUnsupported) }
+      let piece = try next()
+      if patchFault == "die" { exit(9) }
+      return piece
+    }
     store = TorqStore(environment: environment)
     return true
   case "verify":
@@ -155,6 +188,15 @@ func handle(_ request: [String: Any]) throws -> Any {
       store: store, manifest: request["manifest"] as! String, signature: request["signature"] as! String,
       url: request["url"] as! String, frameworkId: request["frameworkId"] as! String,
       deadlineMs: (request["deadlineMs"] as! NSNumber).intValue)
+  case "downloadUpdatePatched":
+    return TorqAssets.downloadUpdatePatched(
+      store: store, manifest: request["manifest"] as! String, signature: request["signature"] as! String,
+      url: request["url"] as! String, frameworkId: request["frameworkId"] as! String,
+      deadlineMs: (request["deadlineMs"] as! NSNumber).intValue,
+      patch: TorqPatch.Offer(
+        sha256: request["patchSha256"] as! String, base: request["patchBase"] as! String,
+        size: (request["patchSize"] as! NSNumber).doubleValue))
+  case "patchLog": return patchLog
   case "getAnnouncements": return store.announcementsJson()
   case "setAnnouncements": store.setAnnouncements(request["json"] as! String); return NSNull()
   case "dismissAnnouncement": store.dismissAnnouncement(request["id"] as! String); return NSNull()

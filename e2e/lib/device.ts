@@ -90,6 +90,12 @@ export interface DeviceOptions {
    * `v1Native` implies it.
    */
   noNativeDownloads?: boolean
+  /** A binary built before patch updates: its native module has `downloadUpdate` and no `downloadUpdatePatched`. */
+  noPatchMethod?: boolean
+  /** The path of the bundle the store build ships, the base of a first patch. Without it the store has none. */
+  embeddedBundle?: string
+  /** The patch attempt's time limit in milliseconds; the SDK's 15 s without it. */
+  patchTimeMs?: number
   name: string
 }
 
@@ -118,7 +124,7 @@ export type EventTally = Map<string, number>
  * Only the host (loading bytecode into Hermes, the app lifecycle) is modelled.
  */
 export class Device {
-  readonly bridge: NativeBridge
+  bridge: NativeBridge
   readonly dir: string
   readonly behaviors = new Map<string, Behavior>()
   /** Events the server accepted, per `${updateId}|${day}|${type}|${reason}`. */
@@ -145,6 +151,10 @@ export class Device {
   tamper: string[] = []
   /** Hashes of objects the device is told the server does not have: a 404 on the device side. */
   notFound: string[] = []
+  /** Hashes of objects whose download ends half way with a lost connection. */
+  cut: string[] = []
+  /** Makes the next patch try fail inside the store: see the device programs. */
+  patchFault: 'storage' | 'error' | 'die' | null = null
   today = utcToday()
   private timers: Array<() => void> = []
   /** The window ended unhealthy: native refuses to mark the bundle, so the gate sees a window that is over. */
@@ -161,12 +171,36 @@ export class Device {
   private uncounted = false
 
   constructor(readonly options: DeviceOptions) {
-    this.bridge = new NativeBridge(options.kind)
-    this.bridge.context = () => ({ nowMs: this.nowMs, tamper: this.tamper, notFound: this.notFound })
+    this.bridge = this.newBridge()
     this.dir = join(WORK, 'devices', options.name)
     rmSync(this.dir, { recursive: true, force: true })
     mkdirSync(this.dir, { recursive: true })
     this.bridge.start()
+  }
+
+  private newBridge(): NativeBridge {
+    const bridge = new NativeBridge(this.options.kind)
+    bridge.context = () => ({
+      nowMs: this.nowMs,
+      tamper: this.tamper,
+      notFound: this.notFound,
+      cut: this.cut,
+      patchFault: this.patchFault,
+    })
+    return bridge
+  }
+
+  /** The app process died: a new one, over the same directory. The next `coldLaunch` reads it from disk. */
+  newProcess(): void {
+    this.bridge.stop()
+    this.bridge = this.newBridge()
+    this.bridge.start()
+    this.patchFault = null
+  }
+
+  /** The lines the store logged about patch tries, since the process started. */
+  patchLog(): string[] {
+    return this.bridge.call('patchLog') as string[]
   }
 
   stop(): void {
@@ -350,6 +384,30 @@ export class Device {
               deadlineMs: number,
             ) => call('downloadUpdate', { manifest, signature, url, frameworkId, deadlineMs }) as string,
           }),
+      ...(this.options.v1Native || this.options.noNativeDownloads || this.options.noPatchMethod
+        ? {}
+        : {
+            downloadUpdatePatched: async (
+              manifest: string,
+              signature: string,
+              url: string,
+              frameworkId: string,
+              deadlineMs: number,
+              patchSha256: string,
+              patchBase: string,
+              patchSize: number,
+            ) =>
+              call('downloadUpdatePatched', {
+                manifest,
+                signature,
+                url,
+                frameworkId,
+                deadlineMs,
+                patchSha256,
+                patchBase,
+                patchSize,
+              }) as string,
+          }),
       stageUpdate: (manifest, signature, bundle, frameworkId) =>
         call('stageUpdate', {
           manifest,
@@ -407,6 +465,8 @@ export class Device {
       hermesVersion: options.hermesVersion,
       fonts: options.fonts ?? [],
       today: this.today,
+      ...(options.embeddedBundle === undefined ? {} : { embeddedBundle: options.embeddedBundle }),
+      ...(options.patchTimeMs === undefined ? {} : { patchTimeMs: options.patchTimeMs }),
     })
   }
 
