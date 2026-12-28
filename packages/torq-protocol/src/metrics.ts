@@ -119,6 +119,57 @@ export function summarize(rows: InsightsRow[], now: Date = new Date()): ReleaseS
   })
 }
 
+/** What patches did for a release's downloads (docs/designs/patch-updates.md, section 11). */
+export interface PatchCounts {
+  /** Every `downloaded` event, whatever its reason. */
+  downloads: number
+  /** Downloads with a patch reason: a patch was tried for the release. */
+  tried: number
+  /** Tried, and the device downloaded the full update instead. */
+  fellBack: number
+  /** `fellBack` by reason, such as `patch:network`, biggest first. */
+  reasons: Record<string, number>
+}
+
+/**
+ * Whether an event's reason says a patch was tried (`PATCH_REASONS`; the server stores no other `patch` reason). Only a
+ * `downloaded` event's means it.
+ */
+export const isPatchReason = (reason: string): boolean => reason === 'patch' || reason.startsWith('patch:')
+
+/**
+ * The counts from all of a release's downloads and those of them that have a patch reason, by reason. Null when no
+ * patch was tried, so that a project that never used patches shows nothing about them.
+ */
+export function patchCounts(downloads: number, byReason: Readonly<Record<string, number>>): PatchCounts | null {
+  const all = Object.entries(byReason)
+  const tried = all.reduce((n, [, count]) => n + count, 0)
+  if (tried === 0) return null
+  // Every patch reason but `patch` itself is a patch that did not work.
+  const failed = all.filter(([reason]) => reason !== 'patch')
+  const reasons = Object.fromEntries(failed.sort(([a, m], [b, n]) => n - m || a.localeCompare(b)))
+  return { downloads, tried, fellBack: failed.reduce((n, [, count]) => n + count, 0), reasons }
+}
+
+/** `patchCounts` of one release's rows, in the `/v1/admin/insights` shape. */
+export function patchCountsOf(rows: readonly InsightsRow[], releaseId: string): PatchCounts | null {
+  let downloads = 0
+  const byReason: Record<string, number> = {}
+  for (const row of rows) {
+    if (row.releaseId !== releaseId || row.event !== 'downloaded') continue
+    downloads += row.count
+    if (isPatchReason(row.reason)) byReason[row.reason] = (byReason[row.reason] ?? 0) + row.count
+  }
+  return patchCounts(downloads, byReason)
+}
+
+/** A share as a whole percent. It never says `0` of something, or `100` of less than everything. */
+export function wholeShare(part: number, whole: number): string {
+  const percent = Math.round((part / whole) * 100)
+  if (percent === 0 && part > 0) return '<1'
+  return percent === 100 && part < whole ? '>99' : String(percent)
+}
+
 const Z = 1.96
 
 /**

@@ -1,14 +1,18 @@
 import { describe, expect, test } from 'bun:test'
 import {
   MIN_SAMPLE,
+  PATCH_REASONS,
   SPLIT_CRITICAL,
   activeOnDay,
   armCounts,
   compareReleases,
   experimentData,
   experimentView,
+  isPatchReason,
+  patchCountsOf,
   splitCheck,
   summarize,
+  wholeShare,
   wilson,
   type Experiment,
   type ExperimentRelease,
@@ -357,5 +361,50 @@ describe('experimentData and experimentView', () => {
     ])
     expect(view.verdicts[1]?.result.verdict).toBe('too_few_a')
     expect(view.split).toEqual({ ran: false, reason: { kind: 'arm_paused', label: 'v23' } })
+  })
+})
+
+describe('patch counts', () => {
+  const downloads = [
+    row('r1', '2026-12-02', 'downloaded', 100),
+    row('r1', '2026-12-02', 'applied', 90),
+    row('r1', '2026-12-02', 'failed', 3, 'js_error'),
+  ]
+  // The same downloads, split over every reason.
+  const split = [
+    row('r1', '2026-12-02', 'downloaded', 34),
+    ...PATCH_REASONS.map((reason) => row('r1', '2026-12-02', 'downloaded', 6, reason)),
+    ...downloads.slice(1),
+  ]
+
+  test('change no number that is worked out from the rows', () => {
+    const now = new Date('2026-12-04T03:00:00Z')
+    expect(summarize(split, now)).toEqual(summarize(downloads, now))
+    expect(armCounts(split, 'r1', '2026-12-01', '2026-12-03')).toEqual(
+      armCounts(downloads, 'r1', '2026-12-01', '2026-12-03'),
+    )
+  })
+
+  test('take every patch reason the server stores, and no other', () => {
+    expect(PATCH_REASONS.filter(isPatchReason)).toEqual([...PATCH_REASONS])
+    expect(['', 'other', 'patched', 'js_error'].filter(isPatchReason)).toEqual([])
+  })
+
+  test('are the tried downloads out of all of them, and each way they fell back', () => {
+    expect(patchCountsOf(downloads, 'r1')).toBeNull()
+    expect(patchCountsOf(split, 'r2')).toBeNull()
+    const counts = patchCountsOf(split, 'r1')
+    expect(counts).toMatchObject({ downloads: 100, tried: 66, fellBack: 60 })
+    expect(Object.keys(counts?.reasons ?? {})).toHaveLength(10)
+  })
+
+  test('a share never rounds something to none or less than all to all', () => {
+    expect([wholeShare(0, 9), wholeShare(1, 999), wholeShare(998, 999), wholeShare(9, 9), wholeShare(1, 3)]).toEqual([
+      '0',
+      '<1',
+      '>99',
+      '100',
+      '33',
+    ])
   })
 })

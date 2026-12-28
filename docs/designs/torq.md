@@ -659,7 +659,9 @@ request's `currentUpdateId`, or `build:<binaryVersion>` when that is null. A ver
 control character has no key, because it would leave the JSON path. A missing, unreadable or wrong entry means no
 `patch` and never an error. A protocol v2 server signs the whole answer, so the offer is inside it; a device still
 accepts only the bytes the signed manifest names. A `downloaded` event's reason `patch` or `patch:<why>` is counted
-under its own name; on any other event it counts as `other`.
+under its own name; on any other event it counts as `other`. Every number that adds up downloads adds up all
+reasons. The release page and `torq insights` say in one line how many downloads had a patch tried and how many
+of those fell back to the full bundle, by reason; a release with none has no line and no `patches` field.
 
 #### Choosing the response
 

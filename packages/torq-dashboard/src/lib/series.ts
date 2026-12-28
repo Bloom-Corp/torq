@@ -1,4 +1,4 @@
-import { wilson, type AuditEntry, type ReleaseDay } from 'torq-protocol'
+import { patchCounts, wilson, type AuditEntry, type PatchCounts, type ReleaseDay } from 'torq-protocol'
 
 /** The ranges the toggle offers. The URL keeps the choice, and 14 is the default, to match `torq insights`. */
 export const RANGES = [7, 14, 30, 90] as const
@@ -55,6 +55,15 @@ export function reasonShares(days: Pick<ReleaseDay, 'reasons'>[]): Shares {
  */
 export function rejectedShares(days: Pick<ReleaseDay, 'rejectedReasons'>[]): Shares {
   return sharesOf(days.map((day) => day.rejectedReasons))
+}
+
+/** What patches did over the days shown, or null when none was tried. */
+export function patchTotals(days: Pick<ReleaseDay, 'downloaded' | 'patches'>[]): PatchCounts | null {
+  const byReason: Record<string, number> = {}
+  for (const day of days)
+    for (const [reason, count] of Object.entries(day.patches ?? {})) byReason[reason] = (byReason[reason] ?? 0) + count
+  const downloads = days.reduce((sum, day) => sum + day.downloaded, 0)
+  return patchCounts(downloads, byReason)
 }
 
 /** The events whose day is one of the days shown (UTC), oldest first. */

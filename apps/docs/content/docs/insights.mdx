@@ -27,6 +27,33 @@ Adoption uses yesterday because today is incomplete. With `--days 1` the window 
 
 If many launches end before the 5 second health check with no JavaScript error caught (`not_marked`), insights prints a warning with the `hook_not_run` count on the embedded bundle. Either the update crashes early or `TorqProvider` is not running; test the release on a device before raising the rollout.
 
+## Patches
+
+A patch is a small file that lets a device rebuild the new bundle from the one it already has, instead of downloading all of it. When a device tried a patch for a release, its table gets one more line:
+
+```text
+patches: tried on 3,940 of 4,210 downloads (94%); 118 of those (3%) fell back to the full update: base 88, network 30
+```
+
+"Tried" counts the downloads where a patch was attempted, over the same days as the table. The other downloads fetched the whole bundle without trying: there was no patch for the version the device had, its app is too old to use one, the bundle was over the device's size limit, the update it was running had not passed its health check yet, or another update was waiting to start. A low share is not a fault.
+
+A device whose patch did not work "fell back": it downloaded the full update instead, so it still got the release, and the release counts no failure. The reasons are:
+
+| Reason | What happened |
+| --- | --- |
+| `base` | The file on the device was missing, unreadable or not the one the patch starts from. |
+| `network` | The connection failed or the download was cut off. |
+| `server` | The server answered with a status other than 200. |
+| `transfer` | What arrived was not the offered patch. |
+| `format` | The patch could not be read. |
+| `hash` | The patch rebuilt something else than the signed bundle. |
+| `storage` | The device could not write a file. |
+| `time` | The patch took too long. |
+| `died` | The app ended while the patch was applied, which includes a person closing it. |
+| `error` | Anything else, such as running out of memory. |
+
+A release where no device tried a patch has no line, and neither does any release on a server that is too old to count patches. With `--json`, a release that has the line also has `patches: { downloads, tried, fellBack, reasons }` beside its other derived fields, where `reasons` is keyed by the full name, such as `patch:base`, and counts only the fallbacks. The raw rows carry the same names on `downloaded` events. Like all device numbers, these can be forged, because launches are not authenticated.
+
 ## Top errors of a release
 
 With `--release`, `torq insights` ends with the release's error groups: the errors that devices reported while running it, grouped by the first three frames of their stack. The groups come from your console, so `torq.json` needs a `console` address, which `torq deploy` writes.

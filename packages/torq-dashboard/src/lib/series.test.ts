@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { dayRate, eventsIn, lastDays, parseRange, reasonShares, rejectedShares } from './series'
+import { dayRate, eventsIn, lastDays, parseRange, patchTotals, reasonShares, rejectedShares } from './series'
 
 describe('series', () => {
   test('a range is one of 7, 14, 30 and 90, and 14 by default', () => {
@@ -39,6 +39,21 @@ describe('series', () => {
     expect(rejectedShares(days)[0]!.share).toBeCloseTo(7 / 8)
     expect(reasonShares(days).map((s) => s.reason)).toEqual(['js_error'])
     expect(rejectedShares([{ rejectedReasons: {} }])).toEqual([])
+  })
+
+  test('patch counts add up across days, out of every download, and are null when none was tried', () => {
+    const days: { downloaded: number; patches?: Record<string, number> }[] = [
+      { downloaded: 40, patches: { patch: 20, 'patch:base': 2 } },
+      { downloaded: 10 },
+      { downloaded: 30, patches: { 'patch:network': 5, 'patch:base': 1 } },
+    ]
+    expect(patchTotals(days)).toEqual({
+      downloads: 80,
+      tried: 28,
+      fellBack: 8,
+      reasons: { 'patch:network': 5, 'patch:base': 3 },
+    })
+    expect(patchTotals([{ downloaded: 10 }])).toBeNull()
   })
 
   test('reasons add up across days, biggest first', () => {

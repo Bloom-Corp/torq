@@ -21,6 +21,44 @@ test('the latest complete UTC day is yesterday', () => {
   expect(latestCompleteDay(new Date('2026-01-01T00:00:00Z'))).toBe('2025-12-31')
 })
 
+test('one line says what patches did, over every download of the release', () => {
+  const rows = [
+    row('r1', '2026-12-01', 'downloaded', 270),
+    row('r1', '2026-12-01', 'downloaded', 3000, 'patch'),
+    row('r1', '2026-12-01', 'downloaded', 30, 'patch:network'),
+    row('r1', '2026-12-02', 'downloaded', 822, 'patch'),
+    row('r1', '2026-12-02', 'downloaded', 88, 'patch:base'),
+    // Only a download says what a patch did.
+    row('r1', '2026-12-02', 'failed', 5, 'other'),
+    row('r2', '2026-12-02', 'downloaded', 7),
+  ]
+  const text = formatInsights(rows, NOW)
+  expect(text).toContain(
+    'patches: tried on 3,940 of 4,210 downloads (94%); 118 of those (3%) fell back to the full update: base 88, network 30',
+  )
+  // Release r2 had no patch tried, so it has no line.
+  expect(text.match(/patches:/g)).toHaveLength(1)
+  // The reasons are not failures: the day's failure reasons list none of them.
+  expect(text).not.toContain('patch:')
+})
+
+test('a small share is not 0% or 100%, and no fall back is said in words', () => {
+  const rare = [row('r1', '2026-12-02', 'downloaded', 999, 'patch'), row('r1', '2026-12-02', 'downloaded', 1)]
+  expect(formatInsights(rare, NOW)).toContain(
+    'patches: tried on 999 of 1,000 downloads (>99%); none fell back to the full update',
+  )
+  const one = [row('r1', '2026-12-02', 'downloaded', 999), row('r1', '2026-12-02', 'downloaded', 1, 'patch:time')]
+  expect(formatInsights(one, NOW)).toContain(
+    'patches: tried on 1 of 1,000 downloads (<1%); 1 of those (100%) fell back to the full update: time 1',
+  )
+})
+
+// A server from before patches counts their reasons as `other`.
+test('there is no patch line for an older server, or a project that never used patches', () => {
+  const rows = [row('r1', '2026-12-02', 'downloaded', 20, 'other'), row('r1', '2026-12-02', 'downloaded', 5)]
+  expect(formatInsights(rows, NOW)).not.toContain('patches')
+})
+
 test('failure rate leaves out incompatible, which is reported on its own', () => {
   const rows = [
     row('r1', '2026-12-02', 'applied', 8),
@@ -185,7 +223,11 @@ describe('--json errors', () => {
     await rm(root, { recursive: true, force: true })
   })
 
-  async function json(argv: string[], stored: boolean): Promise<{ out: string; paths: string[] }> {
+  async function json(
+    argv: string[],
+    stored: boolean,
+    rows: InsightsRow[] = [row('r1', '2026-12-02', 'applied', 5)],
+  ): Promise<{ out: string; paths: string[] }> {
     const gzip = Bun.gzipSync(await Bun.file(FIXTURE).text())
     const lines: string[] = []
     const paths: string[] = []
@@ -200,7 +242,7 @@ describe('--json errors', () => {
         return Response.json({ groups: [group], sourceMap })
       }
       if (url.pathname.endsWith('/source-map')) return new Response(gzip)
-      return Response.json({ rows: [row('r1', '2026-12-02', 'applied', 5)] })
+      return Response.json({ rows })
     }
     const ctx = {
       cwd: root,
@@ -214,6 +256,17 @@ describe('--json errors', () => {
     await runInsights(ctx, parseCommand(['insights', '--json', '--platform', 'ios', ...argv]) as ParsedCommand, NOW)
     return { out: lines.join('\n'), paths }
   }
+
+  test('has `patches` only for a release that had a patch tried', async () => {
+    const rows = [
+      row('r1', '2026-12-02', 'downloaded', 9, 'patch'),
+      row('r1', '2026-12-02', 'downloaded', 1, 'patch:died'),
+      row('r2', '2026-12-02', 'downloaded', 4),
+    ]
+    const [{ releases }] = JSON.parse((await json([], true, rows)).out).platforms
+    expect(releases[0].patches).toEqual({ downloads: 10, tried: 10, fellBack: 1, reasons: { 'patch:died': 1 } })
+    expect('patches' in releases[1]).toBe(false)
+  })
 
   test('has errors, each group with the positions of its sample', async () => {
     const { out, paths } = await json(['--release', 'r1'], true)
