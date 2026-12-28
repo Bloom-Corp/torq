@@ -6,6 +6,7 @@ import type { Position } from 'torq-protocol/symbolicate'
 import { dayLabel } from '@/components/chart/events'
 import { copy } from '@/copy'
 import { api, keys } from '@/lib/api'
+import { dateFormat } from '@/lib/intl'
 
 /** `src/cart.ts:7:37`, or `bytecode 3217` when the map has no position for the offset (or there is no map). */
 export function topText(offset: number, position: Position | null | undefined): string {
@@ -15,7 +16,7 @@ export function topText(offset: number, position: Position | null | undefined): 
 /** `9 Dec`, `9–11 Dec` or `30 Nov – 2 Dec`: the UTC days a group was seen on. */
 export function dayRange(first: string, last: string): string {
   if (first === last) return dayLabel(first)
-  return new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', timeZone: 'UTC' })
+  return dateFormat(undefined, { day: 'numeric', month: 'short', timeZone: 'UTC' })
     .formatRange(new Date(`${first}T00:00:00Z`), new Date(`${last}T00:00:00Z`))
     .replace('Sept', 'Sep')
 }
