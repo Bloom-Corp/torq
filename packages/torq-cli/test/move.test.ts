@@ -21,6 +21,7 @@ import {
 } from '../src/commands/deploy'
 import { runInit } from '../src/commands/init'
 import { runMove, type MoveDeps } from '../src/commands/move'
+import { buildDatabase, compareRowCounts } from '../src/commands/move-d1'
 import { movePaths, readState, writeState } from '../src/commands/move-files'
 import type { MoveServerConfig, RunningMoveServer } from '../src/commands/move-server'
 import type { ObjectStore } from '../src/commands/move-objects'
@@ -151,14 +152,18 @@ function fakeWrangler(world: World, calls: string[]): WranglerRunner {
       if (/FROM check_runs/.test(sql)) {
         return ok(JSON.stringify([{ results: Array.from({ length: world.unfinishedChecks }, (_, id) => ({ id })) }]))
       }
-      const rows = world.d1.query(sql).all()
-      const meta = {
-        rows_read: rows.length,
-        rows_written: 0,
-        size_after: statSync(world.d1.filename).size,
-        duration: 1,
-      }
-      return ok(` ⛅️ wrangler 4.0\n${JSON.stringify([{ results: rows, success: true, meta }])}`)
+      // As D1 does, one result for each statement of the command. A `;` inside quotes does not end one.
+      const results = sql.match(/(?:'[^']*'|"[^"]*"|[^;'"])+/g)!.map((statement) => {
+        const rows = world.d1.query(statement).all()
+        const meta = {
+          rows_read: rows.length,
+          rows_written: 0,
+          size_after: statSync(world.d1.filename).size,
+          duration: 1,
+        }
+        return { results: rows, success: true, meta }
+      })
+      return ok(` ⛅️ wrangler 4.0\n${JSON.stringify(results)}`)
     }
     if (args[0] === 'd1' && args[1] === 'export') {
       if (world.exportError !== null) return { code: 1, stdout: `Exporting\n${PRESIGNED}`, stderr: world.exportError }
@@ -821,6 +826,108 @@ test('export stops when a table loses rows in the dump', async () => {
   const message = await failure(f.run(['move', 'export']))
   expect(message).toContain('the row counts of D1 and torq.db differ')
   expect(message).toContain('binaries: D1 has 2, torq.db has 0')
+})
+
+/** D1 and a `torq.db` loaded from its dump, ready to compare, with the SQL of every command the comparison runs. */
+async function comparable() {
+  const f = await setup()
+  await f.run(['move', 'prepare'])
+  const serverDir = join(f.root, '.torq/server')
+  await buildDatabase(f.deps.run, f.root, serverDir)
+  const commands: string[] = []
+  const run: WranglerRunner = (args, options) => {
+    commands.push(args[args.indexOf('--command') + 1] as string)
+    return f.deps.run(args, options)
+  }
+  return {
+    d1: f.world.d1,
+    db: (sql: string) => {
+      const db = new Database(movePaths(f.root).db)
+      db.exec(sql)
+      db.close()
+    },
+    commands,
+    run,
+    compare: (runner: WranglerRunner = run) => compareRowCounts(runner, f.root, serverDir),
+  }
+}
+
+/** The lines a failed comparison lists. */
+const differences = async (comparison: Promise<void>): Promise<string[]> => {
+  const [first, ...rest] = (await failure(comparison)).split('\n  ')
+  expect(first).toBe('the row counts of D1 and torq.db differ, so nothing is copied:')
+  return rest
+}
+
+test('the row counts and counters of an equal dump take the table list and one more command', async () => {
+  const c = await comparable()
+  await c.compare()
+  expect(c.commands).toHaveLength(2)
+  const statements = c.commands[1]!.split('; ')
+  expect(statements).toContain(`SELECT 'binaries' AS name, count(*) AS n FROM "binaries"`)
+  expect(statements.at(-1)).toBe('SELECT name, seq FROM sqlite_sequence')
+  expect(c.commands[1]).not.toContain('UNION')
+})
+
+test('the comparison names a lost row, a counter behind or gone, and a table missing from the dump', async () => {
+  const c = await comparable()
+  const { seq } = c.d1.query("SELECT seq FROM sqlite_sequence WHERE name = 'd1_migrations'").get() as { seq: number }
+
+  c.db("DELETE FROM binaries WHERE binary_version = '1.1.0'")
+  const lost = 'binaries: D1 has 2, torq.db has 1'
+  expect(await differences(c.compare())).toEqual([lost])
+  c.db("UPDATE sqlite_sequence SET seq = seq - 1 WHERE name = 'd1_migrations'")
+  const behind = `sqlite_sequence d1_migrations: D1 has ${seq}, torq.db has ${seq - 1}`
+  expect(await differences(c.compare())).toEqual([lost, behind])
+  c.db("DELETE FROM sqlite_sequence WHERE name = 'd1_migrations'")
+  const gone = `sqlite_sequence d1_migrations: D1 has ${seq}, torq.db has none`
+  expect(await differences(c.compare())).toEqual([lost, gone])
+  c.db('DROP TABLE check_runs')
+  expect(await differences(c.compare())).toEqual([lost, 'check_runs: missing from the dump', gone])
+})
+
+test('the comparison counts a table whose name has quotes, and names one that D1 does not have', async () => {
+  const c = await comparable()
+  const table = `"it's ""odd""; here"`
+  c.db(`CREATE TABLE ${table} (v TEXT)`)
+  expect(await differences(c.compare())).toEqual([`it's "odd"; here: not in D1`])
+  c.d1.exec(`CREATE TABLE ${table} (v TEXT)`)
+  await c.compare()
+  c.d1.exec(`INSERT INTO ${table} VALUES ('a')`)
+  expect(await differences(c.compare())).toEqual([`it's "odd"; here: D1 has 1, torq.db has 0`])
+})
+
+test('the comparison runs one command for each statement when the one command fails', async () => {
+  const c = await comparable()
+  c.db("DELETE FROM binaries WHERE binary_version = '1.1.0'")
+  const oneAtATime: WranglerRunner = async (args, options) => {
+    const result = await c.run(args, options)
+    const sql = args[args.indexOf('--command') + 1] as string
+    return sql.includes('; ') ? { code: 1, stdout: '', stderr: 'D1 DB exceeded its CPU time limit' } : result
+  }
+  expect(await differences(c.compare(oneAtATime))).toEqual(['binaries: D1 has 2, torq.db has 1'])
+  const [tables, batch, ...single] = c.commands
+  expect(tables).toContain('sqlite_schema')
+  expect(single).toEqual(batch!.split('; '))
+
+  const down: WranglerRunner = async (args, options) => {
+    const sql = args[args.indexOf('--command') + 1] as string
+    return sql.includes('sqlite_schema') ? c.run(args, options) : { code: 1, stdout: '', stderr: 'network lost' }
+  }
+  expect(await failure(c.compare(down))).toBe('d1 execute failed:\nnetwork lost')
+})
+
+test('a table with no row in the answer differs', async () => {
+  const c = await comparable()
+  const short: WranglerRunner = async (args, options) => {
+    const result = await c.run(args, options)
+    const entries = JSON.parse(result.stdout.slice(result.stdout.indexOf('['))) as { results: { name?: string }[] }[]
+    return { ...result, stdout: JSON.stringify(entries.filter((entry) => entry.results[0]?.name !== 'binaries')) }
+  }
+  // The table list has a row named `binaries` too, so only the answer to the counts is cut.
+  const cut: WranglerRunner = (args, options) =>
+    (args[args.indexOf('--command') + 1] as string).includes('; ') ? short(args, options) : c.run(args, options)
+  expect(await differences(c.compare(cut))).toEqual(['binaries: D1 has undefined, torq.db has 2'])
 })
 
 test("export stops when a live release's bundle is missing from R2, or its hash differs", async () => {

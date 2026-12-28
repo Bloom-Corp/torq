@@ -757,8 +757,9 @@ prompt first.
 *   (b) The checks wait: `SELECT id FROM check_runs WHERE finished_at IS NULL AND started_at > '<now minus 5 minutes,
     ISO>'`, polled every 5 seconds for 2 minutes, then it stops.
 *   (c) Row counts: `SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE
-    '_cf_%'`, then `SELECT count(*) AS n FROM "<table>"` for each, compared with `SELECT count(*)` on the built
-    `torq.db`.
+    '_cf_%'`, then one command with `SELECT '<table>' AS name, count(*) AS n FROM "<table>"` for each and `SELECT name,
+    seq FROM sqlite_sequence` last (one command per statement when that command fails), compared with the built
+    `torq.db`. A table with no row in the answer differs.
 *   (d) Signed-answer binaries, run on the built `torq.db` before the statements are imported: `SELECT DISTINCT app_id,
     platform FROM binaries WHERE signed_answers = 1`, for both platforms. An app with a row but no statement file stops
     `export`, so an app that gained a signed-answer build after `prepare` is never left out. `prepare` finds the same
