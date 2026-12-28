@@ -4,6 +4,7 @@ import { BINARY_UPSERT_SQL, STATS_UPSERT_SQL, queryCandidates, readStatement } f
 import { env } from '../target'
 import { arms, started } from '../experiments-helpers'
 import { binaryRow, register, registerBody } from '../binary-helpers'
+import { patchOffer } from '../patch-helpers'
 import { FRAMEWORK, freshApp, launchBody, patchRelease, publish, uuidv4 } from '../helpers'
 
 describe('launch query cost (A7)', () => {
@@ -33,6 +34,24 @@ describe('launch query cost (A7)', () => {
     expect(result.results).toHaveLength(20)
     expect(result.results.filter((r) => pausedIds.includes(r.id))).toEqual([])
     expect(result.meta.rows_read).toBeLessThanOrEqual(23)
+  })
+})
+
+describe('launch query cost with patches', () => {
+  it('reads the same rows when 20 candidates each carry eight patches, and returns one entry a row', async () => {
+    const app = freshApp()
+    for (let i = 0; i < 25; i++) await publish({ appId: app })
+    const held = uuidv4()
+    const ask = () => queryCandidates(env as never, launchBody({ appId: app }, { currentUpdateId: held }))
+    const before = await ask()
+    const entries = Object.fromEntries(
+      [held, ...Array.from({ length: 7 }, () => uuidv4())].map((id) => [id, patchOffer()]),
+    )
+    await env.DB.prepare('UPDATE releases SET patches = ? WHERE app_id = ?').bind(JSON.stringify(entries), app).run()
+    const after = await ask()
+    expect(after.meta.rows_read).toBe(before.meta.rows_read)
+    expect(after.results).toHaveLength(20)
+    for (const row of after.results) expect(JSON.parse(row.patch as string)).toEqual(entries[held])
   })
 })
 

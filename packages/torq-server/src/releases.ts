@@ -41,6 +41,8 @@ export interface ReleaseRow {
   /** The arm's range `[arm_lo, arm_hi)` of 0 to 100 while hashed by an experiment; null otherwise. */
   arm_lo: number | null
   arm_hi: number | null
+  /** The patches publish made, as JSON text (patch-updates.md, section 4). No answer carries it. */
+  patches: string | null
 }
 
 /** A release row with what the console's reads join to it. */

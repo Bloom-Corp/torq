@@ -210,6 +210,8 @@ describe('chart events', () => {
       'Turned feedback on and turned error reports on',
     )
     expect(sentence(entry('project.updated'))).toBe('Changed a project')
+    expect(sentence(entry('patches.off', { appId: 'my-app', platform: 'ios' }))).toBe('Turned patches off')
+    expect(sentence(entry('patches.on', { appId: 'my-app' }))).toBe('Turned patches on')
   })
 
   test('the ramp rows read as sentences', () => {

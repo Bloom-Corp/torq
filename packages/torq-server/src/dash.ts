@@ -26,6 +26,7 @@ import { audit, binaries, channelDays, compare, projects, release, releases } fr
 import { addPasskeyFinish, addPasskeyOptions, listPasskeys, removePasskey } from './dash-passkeys'
 import { changeMemberRole, createInvite, listInvites, listMembers, removeMember, revokeInvite } from './dash-team'
 import { getSettings, patchSettings } from './dash-settings'
+import { getPatches, putPatches } from './dash-patches'
 import { createToken, listTokens, revokeOwnToken, revokeToken } from './dash-tokens'
 import { patchRelease, rollback } from './dash-writes'
 import type { ConsoleEnv } from './env'
@@ -263,6 +264,8 @@ export const ROUTES: Route[] = [
     handler: resumeDashRamp,
   },
   { method: 'PATCH', pattern: /^\/v1\/dash\/releases\/([^/]+)$/, action: 'release.act', handler: patchRelease },
+  { method: 'GET', pattern: /^\/v1\/dash\/patches$/, action: 'read', handler: getPatches },
+  { method: 'PUT', pattern: /^\/v1\/dash\/patches$/, action: 'release.act', handler: putPatches },
   { method: 'POST', pattern: /^\/v1\/dash\/rollback$/, action: 'release.act', handler: rollback },
   { method: 'GET', pattern: /^\/v1\/dash\/settings$/, action: 'owner.settings', handler: getSettings },
   { method: 'PATCH', pattern: /^\/v1\/dash\/settings$/, action: 'owner.settings', handler: patchSettings },

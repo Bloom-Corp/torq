@@ -920,3 +920,22 @@ export interface ChecksDryRunResponse {
   /** Why part of the run could not be done, such as an unreachable device Worker; null when all went well. */
   error: string | null
 }
+
+/** `GET /v1/dash/patches?appId=`: whether publish may store patches for each platform (patch-updates.md, section 12). */
+export interface PatchesResponse {
+  appId: string
+  ios: boolean
+  android: boolean
+}
+
+/** `PUT /v1/dash/patches`: turns patches on or off for one platform, or for both without `platform`. */
+export interface PutPatchesRequest {
+  appId: string
+  platform?: Platform
+  on: boolean
+}
+
+export interface PutPatchesResponse extends PatchesResponse {
+  /** How many releases lost their patches. 0 when turning them on. */
+  cleared: number
+}

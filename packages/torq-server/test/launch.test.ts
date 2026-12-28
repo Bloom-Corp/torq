@@ -1,4 +1,11 @@
-import { canonicalManifest, inRollout, sha256Hex, type DashBinariesResponse, type Manifest } from 'torq-protocol'
+import {
+  PATCH_REASONS,
+  canonicalManifest,
+  inRollout,
+  sha256Hex,
+  type DashBinariesResponse,
+  type Manifest,
+} from 'torq-protocol'
 import { env } from './target'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { LAUNCH_BODY_MAX_BYTES, NEWER_CANDIDATES_SQL, handleLaunch } from '../src/launch'
@@ -20,6 +27,8 @@ import {
   uuidv7,
 } from './helpers'
 import { binaryRow, newestSeq, register, registerBody } from './binary-helpers'
+import { started } from './experiments-helpers'
+import { offered, patchOffer, patchedPair, patchesField, storedPatches } from './patch-helpers'
 import { adminHeaders, consoleCall } from './console-helpers'
 import { certify, check, newReleaseKey, newServerKey, putStatement, v2Body, withKeys } from './server-key-helpers'
 
@@ -600,7 +609,7 @@ describe('no release older than the binary', () => {
 describe('launch query plan (A7)', () => {
   it('answers the first read from releases_target_v2', async () => {
     const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${NEWER_CANDIDATES_SQL}`)
-      .bind('app', 'ios', 'production', 'f', 'nitro-ui', 'app', 'ios', 'f', '1.0.0')
+      .bind('$."a"', 'app', 'ios', 'production', 'f', 'nitro-ui', 'app', 'ios', 'f', '1.0.0')
       .all<{ detail: string }>()
     const details = plan.results.map((r) => r.detail)
     // The index covers the whole filter and the order, so there is no scan of `releases` and no sort step.
@@ -1443,5 +1452,179 @@ describe('daily budgets on new rows (hardening-0.5.md, 3)', () => {
     // A build with a row from before still gets it.
     const known = await launch({ appId: app }, { binaryVersion: '1.0.0' })
     expect(known.body.bundleUrl).toBe(`/v1/bundles/${missed.sha256}`)
+  })
+})
+
+describe('patch offers', () => {
+  it('offers the patch for the release the device holds', async () => {
+    const appId = freshApp()
+    const { base, target, offer } = await patchedPair(appId)
+    const { body } = await launch({ appId }, { currentUpdateId: base.id })
+    expect(body).toMatchObject({ action: 'update', bundleUrl: `/v1/bundles/${target.sha256}`, patch: offer })
+    expect(Object.keys(body.patch as object).sort()).toEqual(['base', 'sha256', 'size'])
+  })
+
+  it('offers the patch for the store build when the device holds no release', async () => {
+    const appId = freshApp()
+    await publish({ appId })
+    const offer = patchOffer()
+    await publish({ appId, patches: patchesField({ 'build:1.0.0': offer }) })
+    expect(await offered({ appId }, { currentUpdateId: null })).toMatchObject({ action: 'update', patch: offer })
+    // A device on a release is never offered the store build's patch.
+    expect((await offered({ appId }, { currentUpdateId: uuidv4() })).patch).toBeUndefined()
+  })
+
+  it('offers nothing for an unknown key, a null column, or a release the device already runs', async () => {
+    const appId = freshApp()
+    const { target } = await patchedPair(appId)
+    for (const currentUpdateId of [null, uuidv4()]) {
+      const answer = await offered({ appId }, { currentUpdateId })
+      expect(answer).toMatchObject({ action: 'update', patch: undefined })
+    }
+    expect(await offered({ appId }, { currentUpdateId: target.id })).toMatchObject({
+      action: 'none',
+      patch: undefined,
+    })
+    const plain = await publish({ appId })
+    expect(await storedPatches(plain.id)).toBeNull()
+    expect((await offered({ appId }, { currentUpdateId: target.id })).patch).toBeUndefined()
+  })
+
+  it('offers nothing, and never an error, for a column that does not hold an offer', async () => {
+    const appId = freshApp()
+    const { base, target, offer } = await patchedPair(appId)
+    const rows = [
+      'not json',
+      '{',
+      '[]',
+      '"text"',
+      '5',
+      'null',
+      JSON.stringify([offer]),
+      patchesField({ [base.id]: 'text' }),
+      patchesField({ [base.id]: 7 }),
+      patchesField({ [base.id]: [offer] }),
+      patchesField({ [base.id]: { ...offer, size: 8 } }),
+      patchesField({ [base.id]: { ...offer, extra: 1 } }),
+      patchesField({ [base.id]: null }),
+    ]
+    for (const stored of rows) {
+      await env.DB.prepare('UPDATE releases SET patches = ? WHERE id = ?').bind(stored, target.id).run()
+      expect(await offered({ appId }, { currentUpdateId: base.id }), stored).toEqual({
+        status: 200,
+        action: 'update',
+        patch: undefined,
+      })
+    }
+  })
+
+  it('takes a binary version as a name, never as a JSON path', async () => {
+    const appId = freshApp()
+    const offer = patchOffer()
+    // Versions that mean something in a JSON path. Each build launches first, so the release below is newer than it.
+    const literal = ['1.0', '1.0[0]', '1.0.*', '$', '#', 'a b', '%_', "1'0", 'é.😀', '9'.repeat(64)]
+    const unsafe = ['1"0', '1"]', 'x"."base', `x"."${'9'.repeat(8)}`, '1\\', '1\\"', '1\u00000', '1\n0', '"']
+    for (const binaryVersion of [...literal, ...unsafe]) await launch({ appId }, { binaryVersion })
+    const entries = Object.fromEntries(literal.slice(0, 7).map((v) => [`build:${v}`, offer]))
+    await publish({ appId, patches: patchesField(entries) })
+    for (const binaryVersion of literal.slice(0, 7)) {
+      expect(await offered({ appId }, { binaryVersion }), binaryVersion).toMatchObject({ status: 200, patch: offer })
+    }
+    for (const binaryVersion of [...literal.slice(7), ...unsafe]) {
+      expect(await offered({ appId }, { binaryVersion }), JSON.stringify(binaryVersion)).toEqual({
+        status: 200,
+        action: 'update',
+        patch: undefined,
+      })
+    }
+    expect((await launch({ appId }, { binaryVersion: '9'.repeat(65) })).status).toBe(400)
+    expect((await launch({ appId }, { binaryVersion: '9'.repeat(100_000) })).status).toBe(400)
+  })
+
+  it('refuses a current release id that is not a UUID before any query', async () => {
+    const appId = freshApp()
+    const { base } = await patchedPair(appId)
+    for (const currentUpdateId of [`${base.id}"`, `${base.id}"."base`, '*', '$', 'a[0]', `"${base.id}"`]) {
+      expect((await launch({ appId }, { currentUpdateId })).status, currentUpdateId).toBe(400)
+    }
+  })
+
+  it('offers from a stopped release, and in an experiment from whatever the device holds to its arm', async () => {
+    const appId = freshApp()
+    const { base, offer } = await patchedPair(appId)
+    expect((await patchRelease(base.id, { enabled: false })).status).toBe(200)
+    expect(await offered({ appId }, { currentUpdateId: base.id })).toMatchObject({ patch: offer })
+
+    const app = freshApp()
+    const held = await publish({ appId: app })
+    const offers = [patchOffer(), patchOffer()]
+    const arms: string[] = []
+    for (const armOffer of offers) {
+      const field = patchesField({ [held.id]: armOffer })
+      arms.push((await publish({ appId: app, stopped: true, patches: field })).id)
+    }
+    expect((await offered({ appId: app }, { currentUpdateId: held.id })).patch).toBeUndefined()
+    await started(app, arms)
+    const seen = new Set<string>()
+    for (let i = 0; i < 40; i++) {
+      const { body } = await launch({ appId: app }, { currentUpdateId: held.id })
+      const arm = arms.indexOf((JSON.parse(body.manifest as string) as { id: string }).id)
+      expect(body.patch).toEqual(offers[arm])
+      seen.add(arms[arm] as string)
+    }
+    expect(seen.size).toBe(2)
+  })
+
+  it('puts the offer inside the signed answer of protocol v2', async () => {
+    const appId = freshApp()
+    const [server, release] = await Promise.all([newServerKey(), newReleaseKey()])
+    await withKeys({ TORQ_SERVER_KEY_A: server.secret, TORQ_SERVER_KEY_CURRENT: 'A' }, async () => {
+      const statement = await certify(appId, server, release)
+      expect((await putStatement(appId, statement.text, statement.signature)).status).toBe(200)
+      const { base, offer } = await patchedPair(appId)
+      const request = v2Body({ appId }, { currentUpdateId: base.id, statementSeq: 0 })
+      const response = await call('/v1/launch', {
+        method: 'POST',
+        headers: { 'cf-connecting-ip': freshIp() },
+        body: request,
+      })
+      const checked = await check(release, appId, response.status, request, await response.text())
+      expect(checked).toMatchObject({ ok: true })
+      expect(JSON.parse((checked as { answer: string }).answer).patch).toEqual(offer)
+    })
+  })
+
+  it('serves a patch object from the bundle route, and 404 while it is missing', async () => {
+    const appId = freshApp()
+    const patch = new TextEncoder().encode(`TQP1-${crypto.randomUUID()}`)
+    const sha256 = await sha256Hex(patch)
+    const base = await publish({ appId })
+    await publish({ appId, patches: patchesField({ [base.id]: { ...patchOffer(), sha256, size: patch.length } }) })
+    const { body } = await launch({ appId }, { currentUpdateId: base.id })
+    const url = `/v1/bundles/${(body.patch as { sha256: string }).sha256}`
+    expect((await call(url)).status).toBe(404)
+    // The full bundle of the same answer is there.
+    expect((await call(body.bundleUrl as string)).status).toBe(200)
+    await env.BUNDLES.put(sha256, patch)
+    expect(new Uint8Array(await (await call(url)).arrayBuffer())).toEqual(patch)
+  })
+
+  it('counts each patch reason of a download only, and another as other', async () => {
+    const appId = freshApp()
+    const release = await publish({ appId })
+    const events = [...PATCH_REASONS, 'patch:nonsense'].map((r) => event(release.id, 'downloaded', daysAgo(0), r))
+    expect((await launch({ appId }, { events })).body.eventsAccepted).toBe(true)
+    const { results } = await env.DB.prepare('SELECT reason, count FROM stats WHERE release_id = ? ORDER BY reason')
+      .bind(release.id)
+      .all<{ reason: string; count: number }>()
+    expect(results).toEqual(['other', ...PATCH_REASONS].sort().map((reason) => ({ reason, count: 1 })))
+
+    // Only a download has a patch reason: on another event it adds no row of its own.
+    const failed = ['patch', 'patch:hash'].map((r) => event(release.id, 'failed', daysAgo(0), r))
+    expect((await launch({ appId }, { events: failed })).body.eventsAccepted).toBe(true)
+    const rows = await env.DB.prepare("SELECT reason, count FROM stats WHERE release_id = ? AND event = 'failed'")
+      .bind(release.id)
+      .all<{ reason: string; count: number }>()
+    expect(rows.results).toEqual([{ reason: 'other', count: 2 }])
   })
 })

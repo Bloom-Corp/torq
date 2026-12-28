@@ -1465,3 +1465,32 @@ describe('0024_launch_budgets over existing builds and counts', () => {
     await db.prepare("DELETE FROM settings WHERE key = 'launch_new_binaries'").run()
   })
 })
+
+describe('0027_release_patches over existing releases and projects', () => {
+  // The earlier cases applied everything, so this one checks what an old Worker's rows look like beside the new columns.
+  it('leaves releases without patches and projects with patches on', async () => {
+    await migrateBefore()
+    const patches = (await columns('releases')).find((c) => c.name === 'patches')
+    expect(patches).toMatchObject({ notnull: 0, dflt_value: null })
+    for (const name of ['patches_off_ios', 'patches_off_android']) {
+      expect((await columns('project_settings')).find((c) => c.name === name)).toMatchObject({
+        notnull: 1,
+        dflt_value: '0',
+      })
+    }
+    await db.batch([
+      db.prepare(
+        `INSERT INTO releases (id, app_id, platform, channel, framework_id, manifest, signature,
+           bundle_sha256, bundle_size, rollout_percent, enabled, created_at)
+         VALUES ('before-patches', 'patch-app', 'ios', 'production', 'f', '{}', 'sig', 's', 5, 100, 1, 'now')`,
+      ),
+      db.prepare("INSERT INTO project_settings (app_id) VALUES ('patch-app')"),
+    ])
+    expect(await db.prepare("SELECT patches FROM releases WHERE id = 'before-patches'").first('patches')).toBeNull()
+    expect(
+      await db
+        .prepare("SELECT patches_off_ios, patches_off_android FROM project_settings WHERE app_id = 'patch-app'")
+        .first(),
+    ).toEqual({ patches_off_ios: 0, patches_off_android: 0 })
+  })
+})

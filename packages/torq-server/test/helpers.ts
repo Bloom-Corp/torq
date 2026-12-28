@@ -1,5 +1,5 @@
 import { canonicalManifest, sha256Hex, type LaunchEvent, type LaunchRequest, type Manifest } from 'torq-protocol'
-import { call as deviceCall } from './target'
+import { call as deviceCall, type CallOverrides } from './target'
 
 export const FRAMEWORK = 'a'.repeat(64)
 export const TOKEN = 'test-token'
@@ -28,16 +28,16 @@ export function freshApp(): string {
  * as a real client would. FormData and binary bodies are left alone, so `postRelease()`'s multipart upload keeps its
  * boundary. A test of a wrong content type passes its own header.
  */
-export function call(path: string, init: RequestInit = {}): Promise<Response> {
+export function call(path: string, init: RequestInit = {}, overrides: CallOverrides = {}): Promise<Response> {
   const headers = new Headers(init.headers)
   if (typeof init.body === 'string' && !headers.has('content-type')) headers.set('content-type', 'application/json')
-  return deviceCall(path, { ...init, headers })
+  return deviceCall(path, { ...init, headers }, overrides)
 }
 
-export function admin(path: string, init: RequestInit = {}): Promise<Response> {
+export function admin(path: string, init: RequestInit = {}, overrides: CallOverrides = {}): Promise<Response> {
   const headers = new Headers(init.headers)
   headers.set('authorization', `Bearer ${TOKEN}`)
-  return call(path, { ...init, headers })
+  return call(path, { ...init, headers }, overrides)
 }
 
 export function patchRelease(id: string, body: unknown): Promise<Response> {
@@ -64,6 +64,8 @@ export interface PublishOptions extends Target {
   id?: string
   /** The manifest's `assets` reference, checked and stored as given. */
   assets?: { sha256: string; size: number }
+  /** The `patches` form field, as text. */
+  patches?: string
 }
 
 const registered = new Set<string>()
@@ -107,7 +109,8 @@ export async function publish(options: PublishOptions): Promise<{ id: string; sh
     ...(options.message ? { message: options.message } : {}),
     ...(options.critical ? { critical: true as const } : {}),
   }
-  const response = await postRelease(canonicalManifest(manifest), 'sig', bytes, options.rolloutPercent, options.stopped)
+  const { rolloutPercent, stopped, patches } = options
+  const response = await postRelease(canonicalManifest(manifest), 'sig', bytes, rolloutPercent, stopped, patches)
   if (response.status !== 200) throw new Error(`publish failed: ${response.status} ${await response.text()}`)
   return { id, sha256 }
 }
@@ -118,6 +121,8 @@ export function postRelease(
   bytes: Uint8Array,
   rolloutPercent?: number,
   stopped?: true,
+  patches?: string,
+  overrides: CallOverrides = {},
 ): Promise<Response> {
   const form = new FormData()
   form.set('manifest', manifest)
@@ -125,7 +130,8 @@ export function postRelease(
   form.set('bundle', new File([bytes], 'main.hbc'))
   if (rolloutPercent !== undefined) form.set('rolloutPercent', String(rolloutPercent))
   if (stopped) form.set('stopped', '1')
-  return admin('/v1/admin/releases', { method: 'POST', body: form })
+  if (patches !== undefined) form.set('patches', patches)
+  return admin('/v1/admin/releases', { method: 'POST', body: form }, overrides)
 }
 
 export function launchBody(target: Target, overrides: Partial<LaunchRequest> = {}): LaunchRequest {

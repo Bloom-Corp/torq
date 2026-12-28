@@ -647,6 +647,20 @@ Amended by [error-reports.md](error-reports.md): the `js_error@` reason form and
     The device Worker's size budget grows by 0.75 KB for this
     (`scripts/size-check.ts`).
 
+#### Patch offers
+
+Added by [patch-updates.md](patch-updates.md), which has the whole feature. The server only passes on what publish
+recorded; no device applies a patch yet.
+
+An `update` answer may carry `"patch": { "sha256", "base", "size" }`: a patch that `GET /v1/bundles/<sha256>` serves,
+the SHA-256 of the bundle it starts from, and its length. The candidate read takes it from the release's `patches`
+column with `json_extract`, so it returns one entry and reads no more rows or queries than before. The key is the
+request's `currentUpdateId`, or `build:<binaryVersion>` when that is null. A version with a quote, a backslash or a
+control character has no key, because it would leave the JSON path. A missing, unreadable or wrong entry means no
+`patch` and never an error. A protocol v2 server signs the whole answer, so the offer is inside it; a device still
+accepts only the bytes the signed manifest names. A `downloaded` event's reason `patch` or `patch:<why>` is counted
+under its own name; on any other event it counts as `other`.
+
 #### Choosing the response
 
 Amended by [experiments.md](experiments.md): a release row with an arm range is tested with `inExperiment` instead of `inRollout`.
@@ -740,6 +754,25 @@ otherwise, so a browser form or `text/plain` request cannot reach them.
     devices verify. The release gets its label (below) from a trigger, and the
     server reads the row back to return it. Only a repeated release id is
     `duplicate_release`; any other constraint error is a 500 `internal`.
+    An optional text field, `patches`, records the release's patches
+    ([patch-updates.md](patch-updates.md)): a JSON object of at most 8 entries,
+    keyed by a release id or `build:<binaryVersion>`, each exactly `sha256` and
+    `base` (64 lowercase hex characters) and `size` (9 bytes to 8 MB). The
+    server stores what it parsed, in the same insert. A field with a bad shape,
+    or a publish to a platform whose patches are off, stores null, and the
+    release is created all the same. Release answers never carry the text, only
+    `patchCount`.
+*   `GET /v1/dash/patches?appId=` (right `read`) and `PUT /v1/dash/patches` with
+    `{ "appId", "platform"?, "on" }` (right `release.act`), on the console
+    Worker: the project's off switch for patches. `GET` answers
+    `{ "appId", "ios", "android" }`, true while patches are on. `PUT` without
+    `platform` sets both. Turning them off sets the switch, sets `patches` to
+    null on every release of those platforms and writes a `patches.off` audit
+    row, in one batch, so no launch answer names a patch from then on. A publish
+    that is already running stores none either, because the insert reads the
+    switch. Turning them on (`patches.on`) brings no old patches back. It
+    answers as `GET` does, plus `cleared`, the number of releases that lost
+    patches. An app with no release is a 404.
 *   `PUT /v1/dash/bundles/:sha256/gzip/:index` and `POST
     /v1/dash/bundles/:sha256/gzip`, on the console Worker like the other uploads,
     with the permission of a publish: the gzip copy of a release's bundle, sent
@@ -985,6 +1018,10 @@ binary rows give it as `reportedBytecodeVersion`.
 `maps/<release id>/<sha256>`, which only the console Worker reads. The table has no foreign key to `releases`, because
 `torq publish` uploads a map before it creates its release, and neither the device Worker nor a 0.4 console Worker
 reads it, so both keep serving while `torq deploy` applies it.
+
+`0027` ([patch-updates.md](patch-updates.md)) adds `releases.patches` (TEXT, a JSON object or null) and
+`project_settings.patches_off_ios` and `patches_off_android` (INTEGER NOT NULL DEFAULT 0: an app with no row has
+patches on).
 
 `0016` adds `project_settings.error_reports` (INTEGER NOT NULL DEFAULT 1: an app with no row, and every row that
 exists, is on) and the table `error_groups` (error-reports.md, "D1 schema"): `release_id` and `key` (the first three

@@ -4,8 +4,8 @@
 // docs/designs/error-reports.md) and 0.5 KB for event bounds (docs/designs/torq.md) and 0.5 KB for moving mode
 // (docs/designs/move-to-docker.md) and 140 bytes for notifications (the launch hook and the permission rows' new shape,
 // docs/designs/notifications.md) and 1 KB for launch budgets (docs/designs/hardening-0.5.md, 3) and 0.75 KB for gzip
-// bundles (docs/designs/torq.md, the bundle route). Every app launch loads this file, so the console, its sign-in code
-// and its checks must stay out of it.
+// bundles (docs/designs/torq.md, the bundle route) and 1 KB for patch offers (docs/designs/patch-updates.md). Every
+// app launch loads this file, so the console, its sign-in code and its checks must stay out of it.
 //
 //   bun run size   (builds the Workers first)
 import { readFileSync, statSync } from 'node:fs'
@@ -41,6 +41,12 @@ const LAUNCH_BUDGETS_BYTES = 1024
  * check are the console Worker's.
  */
 const GZIP_BYTES = 768
+/**
+ * Patch offers add about 1.3 KB, 1 KB of new budget and the rest from room that was free: the launch query's patch
+ * column and the offer in the answer, the `patches` field of a new release and the reasons a launch counts
+ * (docs/designs/patch-updates.md). The off switch is the console Worker's.
+ */
+const PATCHES_BYTES = 1024
 const BUDGET_BYTES =
   BASELINE_BYTES +
   12 * 1024 +
@@ -51,7 +57,8 @@ const BUDGET_BYTES =
   MOVING_BYTES +
   NOTIFICATIONS_BYTES +
   LAUNCH_BUDGETS_BYTES +
-  GZIP_BYTES
+  GZIP_BYTES +
+  PATCHES_BYTES
 
 const file = new URL('../dist/worker.js', import.meta.url)
 let size: number
@@ -61,7 +68,7 @@ try {
   console.error('dist/worker.js is missing. Run `bun run build` in packages/torq-server first.')
   process.exit(1)
 }
-const line = `worker.js is ${size} bytes; the limit is ${BUDGET_BYTES} (${BASELINE_BYTES} at f91b853 + 12 KB + 7 KB for protocol v2 + 20 KB for experiments + 3 KB for error reports + 0.5 KB for event bounds + 0.5 KB for moving mode + ${NOTIFICATIONS_BYTES} bytes for notifications + 1 KB for launch budgets + 0.75 KB for gzip bundles)`
+const line = `worker.js is ${size} bytes; the limit is ${BUDGET_BYTES} (${BASELINE_BYTES} at f91b853 + 12 KB + 7 KB for protocol v2 + 20 KB for experiments + 3 KB for error reports + 0.5 KB for event bounds + 0.5 KB for moving mode + ${NOTIFICATIONS_BYTES} bytes for notifications + 1 KB for launch budgets + 0.75 KB for gzip bundles + 1 KB for patch offers)`
 if (size > BUDGET_BYTES) {
   console.error(`${line}. It is ${size - BUDGET_BYTES} bytes over.`)
   process.exit(1)
