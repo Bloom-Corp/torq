@@ -526,13 +526,12 @@ the next check finds the note and goes straight to the full bundle. The bundle t
 bad network it might work the second time, but then the full bundle, in the same check, usually fails too, and the next
 check takes the full bundle. That is a cost of up to 1.2 MB once, for a rule with no counter and no way to loop.
 
-*   *Time.** The attempt has 15 s in all, for the network and the decoder. It is a constant in the native code. On
-    Android the patch's request runs on its own thread, because a blocked read could otherwise hold the attempt past the
-    limit. The full download then has the rest of its own limit (600 s, with 30 s without data, on the download-limit
-    branch). With `waitOnLaunch`, whose cap is 10 s, a patch that stalls can use up the whole wait. The app then starts
-    on the code it has, and the release runs one launch later, although the full bundle alone might have arrived in
-    time. This can happen once per release. An owner who cannot accept it for an urgent release publishes it with
-    `--no-patches`.
+**Time.** The attempt has 15 s in all, for the network and the decoder. It is a constant in the native code. On Android
+the patch's request runs on its own thread, because a blocked read could otherwise hold the attempt past the limit. The
+full download then has the rest of its own limit (600 s, with 30 s without data, on the download-limit branch). With
+`waitOnLaunch`, whose cap is 10 s, a patch that stalls can use up the whole wait. The app then starts on the code it
+has, and the release runs one launch later, although the full bundle alone might have arrived in time. This can happen
+once per release. An owner who cannot accept it for an urgent release publishes it with `--no-patches`.
 
 **Which code calls it.** A new native method:
 
