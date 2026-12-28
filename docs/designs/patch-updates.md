@@ -1,10 +1,10 @@
 # Patch updates: send only what changed
 
 *   **Author:** Chakravarthi Chintapatla
-*   **Status:** Approved to build (the owner, 2026-12-28). PRs 1 to 4 are built and open, and none is merged: #399, #400,
-    #401 and a draft for the devices, which waits for the phone test (PR 4, "Gate"). PR 5 is not built. The owner
-    approved the feature and did not answer Open Questions 2 to 5 one by one, so the build uses their proposed answers.
-    Each can still be changed.
+*   **Status:** Approved to build (the owner, 2026-12-28). PRs 1 to 4 are built and open, and none is merged: #399,
+    #400, #401 and #402, a draft that waits for the phone test (PR 4, "Gate"). PR 5 is not built. The owner approved the
+    feature and did not answer Open Questions 2 to 5 one by one, so the build uses their proposed answers. Each can
+    still be changed.
 *   **Date:** 2026-12-28
 *   **Depends on:** gzip copies of bundles (#395) and the longer bundle download limit (#398). Both merge before the
     parts that need them, but this work does not wait for them to be released.
@@ -526,12 +526,13 @@ the next check finds the note and goes straight to the full bundle. The bundle t
 bad network it might work the second time, but then the full bundle, in the same check, usually fails too, and the next
 check takes the full bundle. That is a cost of up to 1.2 MB once, for a rule with no counter and no way to loop.
 
-**Time.** The attempt has 15 s in all, for the network and the decoder. It is a constant in the native code. On Android
-the patch's request runs on its own thread, because a blocked read could otherwise hold the attempt past the limit. The full
-download then has the rest of its own limit (600 s, with 30 s without data, on the download-limit branch). With
-`waitOnLaunch`, whose cap is 10 s, a patch that stalls can use up the whole wait. The app then starts on the code it
-has, and the release runs one launch later, although the full bundle alone might have arrived in time. This can happen
-once per release. An owner who cannot accept it for an urgent release publishes it with `--no-patches`.
+*   *Time.** The attempt has 15 s in all, for the network and the decoder. It is a constant in the native code. On
+    Android the patch's request runs on its own thread, because a blocked read could otherwise hold the attempt past the
+    limit. The full download then has the rest of its own limit (600 s, with 30 s without data, on the download-limit
+    branch). With `waitOnLaunch`, whose cap is 10 s, a patch that stalls can use up the whole wait. The app then starts
+    on the code it has, and the release runs one launch later, although the full bundle alone might have arrived in
+    time. This can happen once per release. An owner who cannot accept it for an urgent release publishes it with
+    `--no-patches`.
 
 **Which code calls it.** A new native method:
 
@@ -688,7 +689,8 @@ The console says the reasons in plain words, such as "installed file did not mat
 
 `--json` gets `patches: { downloads, tried, fellBack, reasons }`. "Tried" are the downloads with one of the `patch`
 reasons. The rest had no patch for their base, an SDK that cannot use one, a bundle over the device's limit, a running
-release that was not confirmed yet, or another release staged. A low share is not a fault, so no rule stops patches because of it.
+release that was not confirmed yet, or another release staged. A low share is not a fault, so no rule stops patches
+because of it.
 
 Launches are not authenticated, so these numbers can be forged, like all device numbers. Nothing acts on them alone.
 
