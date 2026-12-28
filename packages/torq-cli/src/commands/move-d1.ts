@@ -83,6 +83,10 @@ const SEQUENCE_SQL = 'SELECT name, seq FROM sqlite_sequence'
 
 const quote = (name: string): string => `"${name.replaceAll('"', '""')}"`
 
+/** A table's row count, with its name beside it so the rows of many statements can be told apart. */
+const countSql = (name: string): string =>
+  `SELECT '${name.replaceAll("'", "''")}' AS name, count(*) AS n FROM ${quote(name)}`
+
 /** (d) Signed-answer binaries, per app and platform. Run on the built `torq.db`, before the statements are imported. */
 export const SIGNED_BINARIES_SQL = 'SELECT DISTINCT app_id, platform FROM binaries WHERE signed_answers = 1'
 
@@ -246,12 +250,34 @@ export async function buildDatabase(run: WranglerRunner, root: string, serverDir
   db.close()
 }
 
+/** A row of `countSql` (`n`) or of `SEQUENCE_SQL` (`seq`). */
+type CountRow = { name: string; n?: number; seq?: number }
+
+/**
+ * The counts of `tables` and then the counters, from D1 in one command: launches are refused while this runs, and each
+ * command starts wrangler again. If that fails, one command per statement, as one D1 request may not have time for all.
+ */
+async function d1Counts(run: WranglerRunner, serverDir: string, tables: string[]): Promise<CountRow[]> {
+  const statements = [...tables.map(countSql), SEQUENCE_SQL]
+  try {
+    return await d1Query<CountRow>(run, serverDir, statements.join('; '))
+  } catch {
+    const rows: CountRow[] = []
+    for (const sql of statements) rows.push(...(await d1Query<CountRow>(run, serverDir, sql)))
+    return rows
+  }
+}
+
 /** Each table's row count and each `sqlite_sequence` counter in D1, and in the built database; a difference stops the move. */
 export async function compareRowCounts(run: WranglerRunner, root: string, serverDir: string): Promise<void> {
   const tables = (await d1Query<{ name: string }>(run, serverDir, TABLES_SQL)).map((row) => row.name).sort()
   const db = new Database(movePaths(root).db, { readonly: true })
   try {
     const local = (db.query(TABLES_SQL).all() as { name: string }[]).map((row) => row.name).sort()
+    const shared = tables.filter((name) => local.includes(name))
+    const rows = await d1Counts(run, serverDir, shared)
+    // A table with no row in the answer has no count, so it differs.
+    const remoteCounts = new Map(rows.filter((row) => 'n' in row).map((row) => [row.name, row.n]))
     const differences: string[] = []
     for (const name of new Set([...tables, ...local])) {
       if (!tables.includes(name)) {
@@ -262,13 +288,13 @@ export async function compareRowCounts(run: WranglerRunner, root: string, server
         differences.push(`${name}: missing from the dump`)
         continue
       }
-      const remote = (await d1Query<{ n: number }>(run, serverDir, `SELECT count(*) AS n FROM ${quote(name)}`))[0]?.n
+      const remote = remoteCounts.get(name)
       const here = (db.query(`SELECT count(*) AS n FROM ${quote(name)}`).get() as { n: number }).n
       if (Number(remote) !== here) differences.push(`${name}: D1 has ${remote}, torq.db has ${here}`)
     }
     // An AUTOINCREMENT counter that fell behind D1's would give an id out twice.
     const counters = (rows: { name: string; seq: number }[]) => new Map(rows.map((row) => [row.name, Number(row.seq)]))
-    const remoteSeq = counters(await d1Query<{ name: string; seq: number }>(run, serverDir, SEQUENCE_SQL))
+    const remoteSeq = counters(rows.filter((row): row is { name: string; seq: number } => 'seq' in row))
     const localSeq = counters(db.query(SEQUENCE_SQL).all() as { name: string; seq: number }[])
     for (const name of new Set([...remoteSeq.keys(), ...localSeq.keys()])) {
       if (remoteSeq.get(name) !== localSeq.get(name)) {
