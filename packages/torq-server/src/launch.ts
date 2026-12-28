@@ -2,15 +2,19 @@ import {
   ANSWER_REJECTED_REASONS,
   ERROR_CODES,
   FAILURE_REASONS,
+  PATCH_REASONS,
   SLUG,
   ValidationError,
   experimentDraw,
   inExperiment,
   inRollout,
+  isPatchOffer,
   parseLaunchRequest,
+  patchKey,
   signLaunchAnswer,
   type LaunchEnvelope,
   type LaunchRequest,
+  type PatchOffer,
 } from 'torq-protocol'
 import { announcementsFor } from './announcements'
 import type { DeviceEnv, Env } from './env'
@@ -35,6 +39,8 @@ interface CandidateRow {
   experiment_id: string | null
   arm_lo: number | null
   arm_hi: number | null
+  /** The release's patch for what this device holds, as JSON text. Only the candidate read selects it. */
+  patch?: string | null
 }
 
 /** The device's current release, read by primary key. `enabled` is kept so a stopped release still gives its label. */
@@ -85,8 +91,12 @@ const COLUMNS = 'id, seq, manifest, signature, bundle_sha256, rollout_percent, l
  * index, so SQLite can't fall back to an older plan that ignores `paused`. The binary's `min_seq` may come from a
  * registration (`torq binaries register`), so a build that has not launched yet already has its floor. Exported for the
  * plan test.
+ *
+ * Its first parameter is a JSON path into `patches` (patch-updates.md, section 5), so D1 returns the one entry for what
+ * the device holds and not up to 20 lists. A null path, a null column and bad JSON all give null.
  */
-export const NEWER_CANDIDATES_SQL = `SELECT ${COLUMNS} FROM releases INDEXED BY releases_target_v2
+export const NEWER_CANDIDATES_SQL = `SELECT ${COLUMNS}, IIF(json_valid(patches), json_extract(patches, ?), NULL) AS patch
+       FROM releases INDEXED BY releases_target_v2
        WHERE app_id = ? AND platform = ? AND channel = ? AND framework_id = ? AND framework = ?
          AND enabled = 1 AND paused = 0 AND seq > COALESCE(
            (SELECT min_seq FROM binaries
@@ -103,9 +113,11 @@ export const NEWER_CANDIDATES_SQL = `SELECT ${COLUMNS} FROM releases INDEXED BY 
  * test.
  */
 export async function queryCandidates(env: Env, req: LaunchRequest) {
+  const key = patchKey(req.currentUpdateId, req.binaryVersion)
   const [newer, current] = await Promise.all([
     env.DB.prepare(NEWER_CANDIDATES_SQL)
       .bind(
+        key === null ? null : `$."${key}"`,
         req.appId,
         req.platform,
         req.channel,
@@ -173,11 +185,22 @@ async function findTarget(
 /** The decision table from "Choosing the response". */
 type Decision =
   | { action: 'none' | 'rollBackToEmbedded' }
-  | { action: 'update'; manifest: string; signature: string; bundleUrl: string; label?: number }
+  | { action: 'update'; manifest: string; signature: string; bundleUrl: string; label?: number; patch?: PatchOffer }
+
+/** The offer in a candidate's `patch` column. Anything unreadable is no patch, never an error. */
+function readOffer(text: string | null | undefined): PatchOffer | undefined {
+  try {
+    const value: unknown = JSON.parse(text as string)
+    return isPatchOffer(value) ? value : undefined
+  } catch {
+    return undefined
+  }
+}
 
 function decide(target: CandidateRow | null, currentUpdateId: string | null): Decision {
   if (!target) return currentUpdateId === null ? { action: 'none' } : { action: 'rollBackToEmbedded' }
   if (target.id === currentUpdateId) return { action: 'none' }
+  const patch = readOffer(target.patch)
   return {
     action: 'update',
     manifest: target.manifest,
@@ -185,6 +208,7 @@ function decide(target: CandidateRow | null, currentUpdateId: string | null): De
     bundleUrl: `/v1/bundles/${target.bundle_sha256}`,
     // A row the migration has not numbered would give null; the field is left out then.
     ...(typeof target.label === 'number' ? { label: target.label } : {}),
+    ...(patch ? { patch } : {}),
   }
 }
 
@@ -217,14 +241,23 @@ async function readKnownReleaseIds(env: Pick<Env, 'DB'>, req: LaunchRequest): Pr
  */
 const EVENT_DAYS_BACK = 90
 
-/** The reasons an honest device sends (`FAILURE_REASONS`, `ANSWER_REJECTED_REASONS`, the asset check's). Others count as `other`. */
-const KNOWN_REASONS = new Set<string>([...FAILURE_REASONS, ...ANSWER_REJECTED_REASONS, 'assets:resolver'])
+/**
+ * The reasons an honest device sends (`FAILURE_REASONS`, `ANSWER_REJECTED_REASONS`, `PATCH_REASONS`, the asset check's).
+ * Others count as `other`.
+ */
+const KNOWN_REASONS = new Set<string>([
+  ...FAILURE_REASONS,
+  ...ANSWER_REJECTED_REASONS,
+  ...PATCH_REASONS,
+  'assets:resolver',
+])
 
 /**
  * Sums events per (release, day, event, reason), dropping updates that are not this app's (`known`) and days outside the
- * window above. A reason that no device sends is counted as `other`, so a stranger cannot multiply rows. An error whose
- * reason carries frames (`js_error@3217.3301`) is counted in `stats` as a plain `js_error` event, as before frames
- * existed, and, unless it is the embedded bundle's, goes on `errors` for the group write.
+ * window above. A reason that no device sends is counted as `other`, and so is a patch reason on an event that is not
+ * `downloaded`, so a stranger cannot multiply rows. An error whose reason carries frames (`js_error@3217.3301`) is
+ * counted in `stats` as a plain `js_error` event, as before frames existed, and, unless it is the embedded bundle's,
+ * goes on `errors` for the group write.
  */
 function groupEvents(
   req: LaunchRequest,
@@ -253,7 +286,8 @@ function groupEvents(
       if (releaseId === event.updateId) errors.push([releaseId, reason, failed])
       reason = failed ? 'js_error' : ''
     }
-    if (reason && !KNOWN_REASONS.has(reason)) reason = 'other'
+    const misplaced = reason.startsWith('patch') && event.type !== 'downloaded'
+    if (reason && (misplaced || !KNOWN_REASONS.has(reason))) reason = 'other'
     const key = JSON.stringify([releaseId, event.day, event.type, reason])
     const group = groups.get(key)
     if (group) group[4] += 1

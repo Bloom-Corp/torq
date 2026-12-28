@@ -516,6 +516,8 @@ export const copy = {
       'item.reply': 'Replied to an item',
       'feedback.erased': 'Erased an install’s reports',
       'project.updated': 'Changed a project',
+      'patches.off': 'Turned patches off',
+      'patches.on': 'Turned patches on',
       'ramp.started': 'Started a ramp',
       'ramp.edited': 'Changed a ramp',
       'ramp.resumed': 'Resumed a ramp',

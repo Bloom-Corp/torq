@@ -71,6 +71,19 @@ describe('migrate', () => {
     expect(logs.some((line) => line.startsWith('backed up the database to '))).toBe(true)
   })
 
+  test('applies a lower number that arrives after a higher one, as two branches merged out of order give', () => {
+    const data = tempDir()
+    const db = open(data)
+    const files = { '0001_a.sql': 'CREATE TABLE a (x INTEGER);', '0003_c.sql': 'CREATE TABLE c (z INTEGER);' }
+    migrate(db, { migrations: folderWith(files), backups: join(data, 'backups') })
+    const later = folderWith({ ...files, '0002_b.sql': 'CREATE TABLE b (y INTEGER);' })
+    const result = migrate(db, { migrations: later, backups: join(data, 'backups') })
+    expect(result.applied).toEqual(['0002_b.sql'])
+    // The schema stays the highest number applied.
+    expect(result.schema).toBe(3)
+    expect(migrate(db, { migrations: later, backups: join(data, 'backups') }).applied).toEqual([])
+  })
+
   test('a migration that fails leaves none of the pending ones applied', () => {
     const data = tempDir()
     const db = open(data)

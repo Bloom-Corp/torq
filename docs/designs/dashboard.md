@@ -1087,6 +1087,8 @@ All types live in `packages/torq-protocol/src/console.ts`.
 *   **Ramps:** `ramp.started`, `ramp.edited`, `ramp.resumed`, `ramp.ended`, and the ramp check's `ramp.moved`, `ramp.held`
     and `ramp.done` (guarded-rollouts.md, section 7). A ramp's raise is a `release.rollout` row with `ramp: { step, of }`.
 *   **Announcements:** `announcement.created`, `announcement.ended`.
+*   **Patch updates:** `patches.off`, `patches.on`, written in the batch that sets the project's switch
+    (patch-updates.md, section 12). `target` is null and `detail` is `{ appId, platform? }`; no platform means both.
 *   **Members:** `member.invited`, `member.invite_revoked`, `member.joined`, `member.role`, `member.removed`,
     `owner.claimed`, `owner.recovered`, `passkey.added`, `passkey.removed`. `member.role`'s `detail` is
     `{ from, to, name }` and `member.removed`'s is `{ name, role }`; the name is the member's at the time.
@@ -2624,6 +2626,7 @@ here. Both ship in PR 24.
         | `feedback.erased` | "Erased an install's reports (3)" |
         | `project.updated` | "Renamed the project to Field app", "Turned feedback on", "Turned feedback off" |
         | `announcement.created`, `.ended` | "Published an announcement", "Ended an announcement" |
+        | `patches.off`, `.on` | "Turned patches off", "Turned patches on" |
         | `member.invited`, `.invite_revoked`, `.joined` | "Invited a releaser", "Revoked an invite", "Joined as a releaser" |
         | `member.role`, `.removed` | "Made Sam an owner", "Removed Sam". A `member.role` row from before the name was kept reads "Made a member an owner". |
         | `owner.claimed`, `.recovered` | "Claimed the deployment", "Recovered the deployment" |

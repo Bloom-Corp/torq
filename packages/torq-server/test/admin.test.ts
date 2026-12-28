@@ -16,6 +16,7 @@ import {
 } from './helpers'
 import { register, registerBody } from './binary-helpers'
 import { newServerKey, withKeys } from './server-key-helpers'
+import { patchOffer, patchesField, storedPatches } from './patch-helpers'
 
 function patch(id: string, body: unknown): Promise<Response> {
   return admin(`/v1/admin/releases/${id}`, { method: 'PATCH', body: JSON.stringify(body) })
@@ -1203,5 +1204,101 @@ describe('GET /v1/admin/releases?bundleSha256=', () => {
     expect(plan).toMatch(/SEARCH s USING (COVERING )?INDEX \w+ \(release_id=\?/)
     // The sha is a filter on the channel's rows: the plan has no table scan, and sorts only the few rows that match.
     expect(plan).not.toContain('SCAN')
+  })
+})
+
+describe('a release’s patches', () => {
+  const list = async (appId: string) =>
+    (await admin(`/v1/admin/releases?appId=${appId}&platform=ios&channel=production`)).text()
+
+  it('stores what it parsed, and gives only the count in any answer', async () => {
+    const appId = freshApp()
+    const base = await publish({ appId })
+    const offers = { [base.id]: patchOffer(), 'build:1.0.0': patchOffer() }
+    const bytes = new TextEncoder().encode('patched bundle')
+    const manifest = await manifestFor(appId, bytes)
+    const text = canonicalManifest(manifest)
+    // Spaces and a repeated key: the stored text is the parsed object, so SQLite and `JSON.parse` read one value.
+    const sent = JSON.stringify(offers, null, 2).replace('{', `{"${base.id}": ${JSON.stringify(patchOffer())},`)
+    const response = await postRelease(text, 'sig', bytes, undefined, undefined, sent)
+    const published = await response.text()
+    expect(JSON.parse(published).release.patchCount).toBe(2)
+    expect(await storedPatches(manifest.id)).toBe(JSON.stringify(offers))
+
+    const patched = await patch(manifest.id, { rolloutPercent: 100, paused: true })
+    const answers = [published, await list(appId), await patched.text()]
+    for (const answer of answers) {
+      for (const offer of Object.values(offers)) {
+        expect(answer).not.toContain(offer.sha256)
+        expect(answer).not.toContain(offer.base)
+      }
+      expect(answer).not.toContain('"patches"')
+    }
+    const releases = (JSON.parse(answers[1] as string) as { releases: { id: string; patchCount: number }[] }).releases
+    expect(releases.map((r) => r.patchCount)).toEqual([2, 0])
+  })
+
+  it('still creates the release when the field is bad, with no patches', async () => {
+    const appId = freshApp()
+    const offer = patchOffer()
+    const nine = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`build:${i}`, offer]))
+    const fields = [
+      '',
+      'not json',
+      '[]',
+      'null',
+      '"text"',
+      patchesField({ [uuidv4()]: { ...offer, size: 8 } }),
+      patchesField({ 'build:1"': offer }),
+      patchesField(nine),
+      patchesField({ [uuidv4()]: offer, other: offer }),
+      'x'.repeat(100_000),
+    ]
+    for (const field of fields) {
+      const { id } = await publish({ appId, patches: field })
+      expect(await storedPatches(id), field.slice(0, 80)).toBeNull()
+    }
+    // A file where the text belongs is a bad field too.
+    const bytes = new TextEncoder().encode('file field')
+    const manifest = await manifestFor(appId, bytes)
+    const text = canonicalManifest(manifest)
+    const form = new FormData()
+    form.set('manifest', text)
+    form.set('signature', 'sig')
+    form.set('bundle', new File([bytes], 'main.hbc'))
+    form.set('patches', new File([patchesField({ 'build:1': offer })], 'patches.json'))
+    expect((await admin('/v1/admin/releases', { method: 'POST', body: form })).status).toBe(200)
+    expect(await storedPatches(manifest.id)).toBeNull()
+  })
+
+  it('stores none for a platform whose switch is off, and reads no switch for the other', async () => {
+    const appId = freshApp()
+    await env.DB.prepare('INSERT INTO project_settings (app_id, patches_off_android) VALUES (?, 1)').bind(appId).run()
+    const field = patchesField({ 'build:1.0.0': patchOffer() })
+    const ios = await publish({ appId, patches: field })
+    const android = await publish({ appId, platform: 'android', patches: field })
+    expect(await storedPatches(ios.id)).toBe(field)
+    expect(await storedPatches(android.id)).toBeNull()
+  })
+
+  it('stores none when the switch is set while the publish is running', async () => {
+    const appId = freshApp()
+    const bytes = new TextEncoder().encode(`racing ${appId}`)
+    const manifest = await manifestFor(appId, bytes)
+    const text = canonicalManifest(manifest)
+    const field = patchesField({ 'build:1.0.0': patchOffer() })
+    // The switch goes on after the request was read and before its insert: while its bundle is being stored.
+    const bundles = {
+      head: async () => {
+        await env.DB.prepare('INSERT INTO project_settings (app_id, patches_off_ios) VALUES (?, 1)').bind(appId).run()
+        return null
+      },
+      put: (key: string, value: Uint8Array) => env.BUNDLES.put(key, value),
+    }
+    const response = await postRelease(text, 'sig', bytes, undefined, undefined, field, {
+      BUNDLES: bundles as never,
+    })
+    expect(response.status).toBe(200)
+    expect(await storedPatches(manifest.id)).toBeNull()
   })
 })

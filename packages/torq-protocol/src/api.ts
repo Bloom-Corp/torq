@@ -8,6 +8,7 @@ import {
   type StoreUploadState,
   type UpdateStoreUploadRequest,
 } from './console'
+import type { PatchOffer } from './patches'
 import type { Platform } from './manifest'
 
 export const EVENT_TYPES = [
@@ -136,6 +137,8 @@ export type LaunchResponse =
       bundleUrl: string
       /** The offered release's label. */
       label?: number
+      /** A patch from the bundle the device holds, when the release has one (patch-updates.md). */
+      patch?: PatchOffer
     } & LaunchResponseBase)
   | ({ action: 'rollBackToEmbedded' } & LaunchResponseBase)
 
@@ -175,6 +178,8 @@ export interface ApiError {
 }
 
 export interface Release {
+  /** How many patches the release has (patch-updates.md); absent on a server from before them. */
+  patchCount?: number
   seq: number
   id: string
   /** The release's number within its app, platform and channel (`v13`); labels never compare across them. */

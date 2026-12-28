@@ -4,6 +4,7 @@ import {
   ValidationError,
   keyIdOf,
   parseManifest,
+  parseReleasePatches,
   sha256Hex,
   validateServerStatement,
   type Release,
@@ -39,8 +40,10 @@ const camel = <T>(row: object): T =>
     Object.entries(row).map(([key, value]) => [key.replace(/_(.)/g, (_, c) => c.toUpperCase()), value]),
   ) as T
 
-const toRelease = (row: ReleaseRow): Release => ({
+// The row without its `patches` text: the API gives only how many there are.
+const toRelease = ({ patches, ...row }: ReleaseRow): Release => ({
   ...camel<Release>(row),
+  patchCount: Object.keys(parseReleasePatches(patches ?? '') ?? {}).length,
   enabled: row.enabled === 1,
   paused: row.paused === 1,
 })
@@ -98,6 +101,11 @@ export async function createRelease(env: Env, request: Request, actor: string): 
   }
   const published = stopped ? 1 : rolloutPercent
 
+  // Optional. A bad field is stored as null and the release is still created: a patch never stops an update. It is
+  // written again from what was parsed, so a repeated JSON key can't mean one thing here and another to SQLite.
+  const field = form.get('patches')
+  const parsed = typeof field === 'string' ? parseReleasePatches(field) : null
+
   let manifest
   try {
     manifest = parseManifest(manifestText)
@@ -127,14 +135,18 @@ export async function createRelease(env: Env, request: Request, actor: string): 
 
   if (!(await env.BUNDLES.head(manifest.bundle.sha256))) await env.BUNDLES.put(manifest.bundle.sha256, bytes)
   const createdAt = new Date().toISOString()
+  const patchesOff = manifest.platform === 'ios' ? 'patches_off_ios' : 'patches_off_android'
   let results: D1Result[]
   try {
-    // The release and its `release.created` audit row commit together: a duplicate id writes neither.
+    // The release and its `release.created` audit row commit together: a duplicate id writes neither. `patches` is null
+    // while they are off (`torq patches off`). The insert reads the switch itself, so a publish that was already running
+    // when it was set stores none either.
     results = await env.DB.batch([
       env.DB.prepare(
         `INSERT INTO releases (id, app_id, platform, channel, framework_id, framework, manifest, signature,
-           bundle_sha256, bundle_size, rollout_percent, enabled, message, created_at)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+           bundle_sha256, bundle_size, rollout_percent, enabled, message, created_at, patches)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+           (SELECT ? WHERE NOT EXISTS (SELECT 1 FROM project_settings WHERE app_id = ? AND ${patchesOff}))
          WHERE ${
            stopped
              ? '1'
@@ -157,6 +169,8 @@ export async function createRelease(env: Env, request: Request, actor: string): 
         stopped ? 0 : 1,
         manifest.message ?? null,
         createdAt,
+        parsed && JSON.stringify(parsed),
+        manifest.appId,
         ...(stopped ? [] : [manifest.appId, manifest.platform, manifest.channel, manifest.frameworkId]),
       ),
       // The actor is who made the request: `admin-token`, `pat:<id>` or `svc:<id>`. It selects the release, so a
