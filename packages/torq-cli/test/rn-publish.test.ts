@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { generateKeyPair, parseManifest, sha256Hex, verifyManifest } from 'torq-protocol'
 import { ENGINE } from 'torq-rn-fingerprint'
 import { makeServerKey } from '../src/keys'
+import { bannerLine } from '../src/bundle/build'
 import { realRnBuildDeps } from '../src/bundle/rn/build'
 import { firstImport } from '../src/bundle/rn/setup'
 import { realCliDeps, runCli } from '../src/cli'
@@ -150,7 +151,7 @@ describe('publish', () => {
     const spki = (await Bun.file(join(root, '.torq/public-key.txt')).text()).trim().split(':')[1] as string
     expect(await verifyManifest(posted.manifest, posted.signature, spki)).toBe(true)
     // The compiler got the banner and React Native's flags plus -g0, and the map was stored before the release.
-    expect(calls.compile[0]?.code.startsWith(`globalThis.__torqUpdateId="${manifest.id}";\n`)).toBe(true)
+    expect(calls.compile[0]?.code.startsWith(bannerLine(manifest.id))).toBe(true)
     expect(calls.compile[0]?.options.flags).toEqual(['-emit-binary', '-max-diagnostic-width=80', '-O', '-g0'])
     expect(calls.bundle[0]?.env.NODE_ENV).toBe('production')
     expect(fake.maps.map((m) => m.id)).toEqual([manifest.id])

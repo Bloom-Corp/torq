@@ -123,3 +123,9 @@ export async function requireShipServer(ctx: Pick<Context, 'fetch'>, server: str
     throw new CliError('This server is too old for build numbers. Run `torq deploy` to upgrade it, then try again.')
   }
 }
+
+/** The first migration with patch updates (`0027`). A server on an earlier schema stores no patches. */
+export const PATCHES_SCHEMA = 27
+
+/** What a person reads when the server is older than patch updates. */
+export const PATCHES_TOO_OLD = 'This server is too old for patches. Run `torq deploy` to upgrade it, then try again.'

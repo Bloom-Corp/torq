@@ -23,6 +23,7 @@ import { initOptions, realInitDeps, runInit, type InitDeps } from './commands/in
 import { runLogin, runLogout } from './commands/login'
 import { realMoveDeps, runMove, type MoveDeps } from './commands/move'
 import { runNotify } from './commands/notify'
+import { runPatches } from './commands/patches'
 import { runPin } from './commands/pin'
 import { runInsights } from './commands/insights'
 import { publishOptions, runPublish } from './commands/publish'
@@ -142,6 +143,9 @@ export async function runCli(argv: string[], context: Context, deps: CliDeps = r
       case 'publish':
       case 'doctor':
         return await runPublish(ctx, publishOptions(parsed), deps.build, deps.rnBuild, deps.shipDoctor)
+      case 'patches':
+        await runPatches(ctx, parsed)
+        break
       case 'releases':
         await runReleases(ctx, parsed)
         break

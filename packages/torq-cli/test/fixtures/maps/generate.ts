@@ -16,7 +16,7 @@ import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { eachMapping, TraceMap } from '@jridgewell/trace-mapping'
-import { buildCwd } from '../../../src/bundle/build'
+import { bannerLine, buildCwd } from '../../../src/bundle/build'
 import { compileBytecode, findHermesc } from '../../../src/bundle/hermes'
 import { composeMap } from '../../../src/bundle/maps'
 import { resolveNitroUI } from '../../../src/bundle/resolve'
@@ -97,7 +97,7 @@ try {
   if (captured.app !== plain.app) throw new Error('capture changed the app string')
   if (!captured.appMap) throw new Error(`no map: ${captured.mapError}`)
 
-  const main = `globalThis.__torqUpdateId="${RELEASE_ID}";\n${captured.app}`
+  const main = `${bannerLine(RELEASE_ID)}${captured.app}`
   const hermesc = findHermesc(nitro.hermesDir)
   const withMap = await compileBytecode(hermesc, main, { sourceMap: true })
   const without = await compileBytecode(hermesc, main, { sourceMap: false })

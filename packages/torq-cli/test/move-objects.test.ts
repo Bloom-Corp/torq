@@ -363,3 +363,11 @@ test('no gzip copy is read before every bundle is staged', async () => {
   waiting.get(copy)?.()
   expect(await staging).toEqual({ downloaded: 3, present: 0, skipped: [], removed: 0 })
 })
+
+test("a release's patch is a root key like a bundle, and is staged and checked like one", async () => {
+  const patch = bytes('TQP1 patch bytes')
+  const dir = await mkdtemp(join(tmpdir(), 'torq-stage-'))
+  const objects = { [sha(bundle)]: bundle, [sha(patch)]: patch }
+  expect(await stageObjects(bucket(objects), dir)).toEqual({ downloaded: 2, present: 0, skipped: [], removed: 0 })
+  expect((await tree(dir))[sha(patch)]).toBe('TQP1 patch bytes')
+})

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { constants, crc32, inflateRawSync } from 'node:zlib'
 import { generateKeyPair, parseManifest, sha256Hex, verifyManifest, type Ramp } from 'torq-protocol'
 import { GZIP_MAX_BYTES, GZIP_PIECE_BYTES } from 'torq-server/src/gzip-pieces'
-import type { BuildDeps } from '../src/bundle/build'
+import { bannerLine, type BuildDeps } from '../src/bundle/build'
 import type { IndexMap } from '../src/bundle/maps'
 import type { SplitFont, SplitRequest } from '../src/bundle/split'
 import { AdminApi } from '../src/api'
@@ -242,7 +242,7 @@ describe('publish', () => {
       expect(item.bundle).toEqual(fakeBytecode)
       expect(item.rolloutPercent).toBe('10')
       expect(await verifyManifest(item.manifest, item.signature, publicSpki)).toBe(true)
-      expect(compileInputs[index]?.startsWith(`globalThis.__torqUpdateId="${manifest.id}";\n`)).toBe(true)
+      expect(compileInputs[index]?.startsWith(bannerLine(manifest.id))).toBe(true)
     }
     expect(lines.filter((l) => l.startsWith('Published'))).toHaveLength(2)
   })

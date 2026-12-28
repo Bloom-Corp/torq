@@ -47,6 +47,16 @@ export function wholeLines(code = ''): string {
   return code === '' || code.endsWith('\n') ? code : `${code}\n`
 }
 
+/**
+ * The first line of a published bundle: it names the release to the code that runs it. The id is written between two
+ * control characters, which `slice` takes off again, so that no other string of the bundle can share its first or last
+ * byte. Hermes packs strings so that they overlap, and a new release's random id would otherwise move the whole string
+ * table, which made the patch of a two-line fix 70 to 143 KB instead of 10 to 19 KB (patch-updates.md, section 2).
+ */
+export function bannerLine(releaseId: string): string {
+  return `globalThis.__torqUpdateId="\\u0001${releaseId}\\u0002".slice(1,-1);\n`
+}
+
 /** The lines `composeMap` moves the app's map down by: the newlines of what is compiled before the app's code. */
 export function lineCount(header: string): number {
   return header.split('\n').length - 1
@@ -86,8 +96,7 @@ export async function buildBundle(
   const appCode = split.app
   const frameworkId = extractFrameworkId(appCode)
   const requires = scanRequirements(appCode)
-  const bannerLine = banner ? `globalThis.__torqUpdateId="${releaseId}";\n` : ''
-  const header = `${bannerLine}${wholeLines(input.prelude)}`
+  const header = `${banner ? bannerLine(releaseId) : ''}${wholeLines(input.prelude)}`
   // hermesc's map is asked for only when there is an app map to compose it with.
   const wantMap = sourceMap && split.appMap !== undefined
   const { bytecode, map } = await deps.compile(nitro, `${header}${appCode}`, { sourceMap: wantMap })

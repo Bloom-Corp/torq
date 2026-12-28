@@ -101,7 +101,7 @@ It adds:
 *   **Framework pin:** NitroUI only. `torq pin` writes `src/torq-framework-pin.ts`, which keeps NitroUI's framework id
     stable across app-only changes ([torq.md](torq.md), "Framework pin"). RN has no such file; the fingerprint plays
     that role.
-*   **Update banner:** the line `globalThis.__torqUpdateId="<id>";` that `publish` puts before the app code, so the
+*   **Update banner:** the line `globalThis.__torqUpdateId="\u0001<id>\u0002".slice(1,-1);` that `publish` puts before the app code, so the
     running JavaScript knows which update it is (for `markHealthy`, error frames and `useTorq`).
 *   **UA PR n:** pull request n of [update-assets.md](update-assets.md)'s Detailed Implementation Plan. **PR n** alone
     is this design's.
@@ -1121,7 +1121,7 @@ an app that changed them in its build. Torq does not read Gradle or Xcode settin
     production build. `EXPO_PUBLIC_*` values are inlined as in a store build, so CI runs `publish` with the store
     build's environment (section 3). PR 7 lists the command's flags and the Node it uses.
 3.  Refuse a bundle without `__torqClient` (section 6).
-4.  Prepend `globalThis.__torqUpdateId="<id>";\n` and compile with `bundle/hermes.ts` `compileBytecode`, which gains a
+4.  Prepend `globalThis.__torqUpdateId="\u0001<id>\u0002".slice(1,-1);\n` and compile with `bundle/hermes.ts` `compileBytecode`, which gains a
     flags argument: React Native's own flags for the platform, or `bundle.<platform>.hermesFlags`, plus `-g0` and
     `-output-source-map` (PR 7 lists them). `-output-source-map` leaves the bytecode unchanged, and `-g0` drops only
     debug information (spike 2). NitroUI's `-Xes6-block-scoping` and `-Xasync-generators` are not passed: React

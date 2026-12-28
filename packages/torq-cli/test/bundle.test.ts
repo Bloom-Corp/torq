@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { originalPositionFor, TraceMap } from '@jridgewell/trace-mapping'
 import { sha256Hex } from 'torq-protocol'
-import { buildBundle, buildCwd } from '../src/bundle/build'
+import { bannerLine, buildBundle, buildCwd } from '../src/bundle/build'
 import { findPackageDir, isSupportedNitroUIVersion, resolveNitroUI } from '../src/bundle/resolve'
 import type { IndexMap } from '../src/bundle/maps'
 import { splitInChild } from '../src/bundle/split'
@@ -126,7 +126,7 @@ test('buildBundle prepends the update id banner and reads the framework id', asy
       },
     },
   )
-  expect(compiled.startsWith('globalThis.__torqUpdateId="id-1";\n')).toBe(true)
+  expect(compiled.startsWith(bannerLine('id-1'))).toBe(true)
   expect(result.frameworkId).toBe(FRAMEWORK_ID)
 })
 
@@ -314,7 +314,7 @@ test('the code hash ignores the release id and the prelude, and the map counts t
   // No newline at the end: one is added, so the app's code still starts its own line.
   const built = await build({ prelude: 'first();\nsecond();' })
   expect(built.codeSha256).toBe(plain.codeSha256)
-  expect(compiled).toBe(`globalThis.__torqUpdateId="id-1";\nfirst();\nsecond();\n${sampleAppCode()}`)
+  expect(compiled).toBe(`${bannerLine('id-1')}first();\nsecond();\n${sampleAppCode()}`)
   const map = JSON.parse(new TextDecoder().decode(Bun.gunzipSync(built.sourceMap as Uint8Array<ArrayBuffer>)))
   expect(originalPositionFor(new TraceMap(map), { line: 1, column: 0 })).toMatchObject({
     source: 'src/index.tsx',

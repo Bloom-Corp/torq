@@ -48,7 +48,7 @@ built with Torq 0.2 to 0.4: it needs only the new JavaScript, which ships as an 
 *   **Frames:** the list of at most 8 bytecode offsets a device records for one error, top of the stack first. Frames
     are numbers; they become **source positions** (file, line, column) only when symbolicated.
 *   **App string:** see NitroUI under Project terms.
-*   **`main.js`:** what Torq compiles: one banner line, `globalThis.__torqUpdateId="<id>";`, then the app string.
+*   **`main.js`:** what Torq compiles: one banner line, `globalThis.__torqUpdateId="\u0001<id>\u0002".slice(1,-1);`, then the app string.
 *   **Map capture:** getting the Rolldown source map of the app string's chunk out of NitroUI's split while
     `torq publish` runs it (E1).
 *   **Composed map:** one source map from bytecode offsets to original files, made from the app chunk's Rolldown map and

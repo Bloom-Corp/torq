@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { originalPositionFor, TraceMap } from '@jridgewell/trace-mapping'
 import { canonicalManifest, generateKeyPair, sha256Hex } from 'torq-protocol'
 import { ENGINE } from 'torq-rn-fingerprint'
+import { bannerLine } from '../src/bundle/build'
 import { compileBytecode, findRnHermesc, hermescBytecodeVersion } from '../src/bundle/hermes'
 import {
   bareEntry,
@@ -77,7 +78,7 @@ describe('the source map', () => {
   test('the banner moves every map line down by one', async () => {
     const { deps, calls } = fakeRnDeps()
     const built = await build(deps)
-    expect(calls.compile[0]?.code.startsWith('globalThis.__torqUpdateId="rel-1";\n')).toBe(true)
+    expect(calls.compile[0]?.code.startsWith(bannerLine('rel-1'))).toBe(true)
     const gz = built.sourceMap
     expect(gz).toBeDefined()
     const map = JSON.parse(new TextDecoder().decode(Bun.gunzipSync(gz as Uint8Array<ArrayBuffer>))) as Record<
@@ -162,7 +163,7 @@ describe('the code hash and the prelude', () => {
       },
     })
     const built = await build(deps, { prelude: 'first();\nsecond();' })
-    expect(compiled).toBe(`globalThis.__torqUpdateId="rel-1";\nfirst();\nsecond();\n${BUNDLE_WITH_CLIENT}`)
+    expect(compiled).toBe(`${bannerLine('rel-1')}first();\nsecond();\n${BUNDLE_WITH_CLIENT}`)
     const map = JSON.parse(new TextDecoder().decode(Bun.gunzipSync(built.sourceMap as Uint8Array<ArrayBuffer>)))
     expect(originalPositionFor(new TraceMap(map), { line: 1, column: 0 })).toMatchObject({ source: 'App.js', line: 1 })
   })

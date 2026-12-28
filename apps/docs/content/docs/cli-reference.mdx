@@ -123,7 +123,7 @@ The tokens are held in memory and never written. State is in `.torq/move/`, whic
 
 ```text
 torq publish [--platform ios|android|all] [--channel <c>] [--rollout <1-100>]
-             [--message <m>] [--critical] [--source-map paths|none] [--require-source-map] [--no-assets] [--force] [--dry-run]
+             [--message <m>] [--critical] [--source-map paths|none] [--require-source-map] [--no-assets] [--no-patches] [--force] [--dry-run]
 torq publish --ramp <p1,p2,…> [--dwell <1h…168h|1d…7d>] [--min-launches <n>] [--replace-ramp]
              [--platform ios|android|all] [--channel <c>] [--message <m>] [--critical] [--dry-run]
 torq publish --stopped [--platform ios|android|all] [--channel <c>] [--message <m>] [--critical]
@@ -145,6 +145,8 @@ Builds, signs and uploads an update. See [Publishing](/docs/publishing). For eac
 `--source-map paths|none` (default `paths`) builds a source map for each release and stores it on the console before the release is created; `none` builds nothing. The output has `ios: Source map: 2 KB stored` for each platform. A map that fails to upload (a network error or a 5xx after two retries, a server older than 0.5, no `console` in `torq.json`) is kept in `.torq/maps/<release id>.map.gz`, printed as `Source map: not stored (<reason>)`, and the publish goes on with exit 0. `--require-source-map` stops before any release is created instead, with exit 1; it cannot be combined with `--source-map none`. Any other value of `--source-map` is refused. `--dry-run` and `torq doctor` print `Source map: built, 2 KB` for each platform and upload nothing; `--check` builds none. See [Errors and source maps](/docs/errors).
 
 `--no-assets` is for NitroUI: it publishes without an asset list, so a device requires every font from its store build, as in 0.4. It makes a server that predates assets usable. With React Native it exits 1 (`--no-assets is for NitroUI; a React Native release always lists its assets.`), before anything is built. Without it, a release that ships files uploads them four at a time (each retried twice on a network error, a 5xx or a 400 `hash_mismatch`), then the list, and prints `ios: Assets: 214 files, 3.1 MB. Uploaded 6 files (412 KB) and the list; 208 files already stored.` It exits 1 before uploading when the server is older than assets, a file's path breaks the key rule, the list has more than 10,000 files, the release ships more than 100 MiB of distinct files, `torq.json` has no `console`, or the JavaScript lacks `__torqAssets`. It warns for a file over 25 MiB, more than 4 MiB of NitroUI fonts and a free-plan estimate above 50,000 requests. See [Images and fonts in updates](/docs/assets).
+
+Before it creates a release, `publish` makes [patches](/docs/publishing#patches) from earlier releases on the framework id, so that a device that holds one can download less. No released SDK applies patches yet, so devices still download the full bundle. They never fail a publish, and get 60 seconds in all. `--no-patches` skips them. `--dry-run`, `doctor` and `--check` make none.
 
 `--critical` marks the release as critical in its signed manifest (see [Critical releases](/docs/publishing#critical-releases)). It needs a server upgraded with `torq deploy`: an older server refuses the upload, and the CLI says so. `--dry-run` prints `critical: yes` for each platform when it is set.
 
@@ -260,6 +262,15 @@ In a React Native project (a `package.json` that depends on `react-native`, or `
 - the same `known to the server`, reach and source map lines as for NitroUI.
 
 It then warns about an untracked `ios/Podfile.lock`, a setup that `torq init` or the Expo plugin did not make (`Torq.bundleURL()` in a Swift file, `Torq.jsBundleFile(` in `MainApplication.kt`, or `react-native-torq` in the Expo config's `plugins`), an entry file whose first import is not `react-native-torq`, and build files (`android/app/build.gradle`, `ios/*.xcodeproj/project.pbxproj`, `ios/.xcode.env`) that mention `entryFile`, `ENTRY_FILE`, `bundleConfig`, `extraPackagerArgs` or `hermesFlags` when `torq.json` has no `bundle` block. It refuses a project that uses another update system (`torq doctor: this project uses <package>. Remove it first: two update systems would both choose the bundle.`) and exits 1 on a problem: no `hermesc`, an engine mismatch, a registered build with another bytecode version, a bundle without `__torqClient`, or a bundle that never renders `TorqProvider`. `doctor` fails when the project has no installed dependencies or the React Native CLI cannot list them, and names the command to run to see why. Set `nativeSalt` in `torq.json` to fold in a native input that no file in the checkout shows; `doctor` reads it.
+
+### torq patches
+
+```text
+torq patches
+torq patches on|off [--platform ios|android]
+```
+
+The project's switch for [patches](/docs/publishing#patches). It lives on the server, so it covers CI, teammates and a publish that is already running. Alone it prints `iOS: patches on` and `Android: patches on`. `off` stops later publishes from storing patches and takes away the ones releases already have, then prints how many releases that was; devices are offered none from their next launch. `on` lets the next publish make them again; the old ones do not come back. Without `--platform` both platforms change. It needs the console in `torq.json`, a server upgraded with `torq deploy`, and, for `on` and `off`, the right to act on releases.
 
 ### torq releases
 

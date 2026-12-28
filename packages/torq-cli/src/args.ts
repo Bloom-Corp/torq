@@ -208,6 +208,7 @@ export const COMMANDS = {
       '--check              publish nothing; exit 0 when the code can ship as an update (a device has reported its framework id, or a build registered for the channel carries it), 10 when a platform needs a store build, 1 when the check could not answer: an error, an unreadable console, or a release older than a registered build (the ancestry guard). It needs no signing key.',
       '--json               with --check, print one JSON object instead of a line per platform. Each platform has `source` (reported, registered or null), `registeredAt`, `unlaunched` (the registered builds no device has launched), `otherFrameworkIds` (the other framework ids known for the app and platform, newest first, each with `frameworkId`, `source`, `firstSeen`, `registeredAt` and `binaryVersions`) and `experiment`: the running experiment on its framework id ({ name, arms }), or null. A running experiment is not an error: publishing is refused until it ends',
       '--no-assets          NitroUI only: publish without an asset list, so a device reads every font from its store build, as in 0.4. Use it with a server that predates assets. A React Native release always lists its assets, and this flag is refused there',
+      '--no-patches         make no patches for these releases, so devices download them whole. Without it, publish diffs the bundle against up to 5 earlier releases that devices hold and stores the patches that are worth it, within 60 s',
       '--force              publish even when the framework id is neither reported nor registered (no device gets it), and when the console cannot be read. It skips the ancestry guard',
     ],
     options: {
@@ -224,6 +225,7 @@ export const COMMANDS = {
       'min-launches': { type: 'string' },
       'replace-ramp': { type: 'boolean' },
       'no-assets': { type: 'boolean' },
+      'no-patches': { type: 'boolean' },
       force: { type: 'boolean' },
       'dry-run': { type: 'boolean' },
       check: { type: 'boolean' },
@@ -245,6 +247,33 @@ export const COMMANDS = {
     ],
     options: { platform, channel },
     positionals: 0,
+  },
+  patches: {
+    usage: 'torq patches [on|off [--platform ios|android]]',
+    summary: 'Show whether publish stores patches, or turn patch updates on or off for the project',
+    notes: [
+      'A patch is a small download that rebuilds a release from the one a device holds. `torq publish` makes them. `torq patches` prints the switch of each platform.',
+      '`off` takes the patches from every release, so from their next launch devices are offered none, and publishes from every machine store none until `on`. The stored files stay. Turning them on does not bring old patches back.',
+      'It needs the console, a server upgraded with `torq deploy`, and a token that can act on releases to turn them on or off.',
+    ],
+    options: {},
+    positionals: 0,
+    defaultSubcommand: 'status',
+    subcommands: {
+      status: { usage: 'torq patches', summary: 'Show the switch of each platform', options: {}, positionals: 0 },
+      on: {
+        usage: 'torq patches on [--platform ios|android]',
+        summary: 'Let publish make patches',
+        options: { platform },
+        positionals: 0,
+      },
+      off: {
+        usage: 'torq patches off [--platform ios|android]',
+        summary: 'Offer and store none',
+        options: { platform },
+        positionals: 0,
+      },
+    },
   },
   releases: {
     usage: 'torq releases [--platform ios|android] [--channel <c>] [--limit 20]',

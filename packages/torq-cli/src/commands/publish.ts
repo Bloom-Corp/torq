@@ -66,7 +66,9 @@ import {
   schemaOf,
 } from '../health'
 import { keyIdOfPrivatePem, parseServerKeyLine } from '../keys'
+import { makePatches } from '../patch/make'
 import { inPool } from '../pool'
+import { sizeText } from '../printable'
 import { hasShipStore, realShipDoctorDeps, shipDoctorLines, type ShipDoctorDeps } from '../ship/doctor'
 import { checkRefusal, readResultFile, resultProblems, updateProblems } from '../sim/result-file'
 import { describePin } from './pin'
@@ -90,6 +92,8 @@ export interface PublishOptions {
   requireSourceMap: boolean
   /** NitroUI only: publish without an asset list, so a device requires every font from its store build. */
   noAssets: boolean
+  /** Make no patches for these releases: devices download them whole. */
+  noPatches: boolean
   force: boolean
   dryRun: boolean
   /** Answer "can this code ship as an update?" with an exit code, and publish nothing. */
@@ -142,6 +146,7 @@ export function publishOptions(parsed: ParsedCommand): PublishOptions {
     sourceMap,
     requireSourceMap,
     noAssets: parsed.values['no-assets'] === true,
+    noPatches: parsed.values['no-patches'] === true,
     force: parsed.values.force === true,
     dryRun: isDoctor || parsed.values['dry-run'] === true,
     check,
@@ -259,13 +264,6 @@ function translateAssetError(error: unknown): unknown {
 }
 
 type SourceMapMode = PublishOptions['sourceMap']
-
-/** The sizes the source-map lines print: 612 B, 48 KB, 1.3 MB. */
-export function sizeText(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
 
 /** What `doctor` and `--dry-run` say about the map: built (with its gzip size), not built, or skipped. */
 function mapBuiltLine(built: Built, mode: SourceMapMode): string {
@@ -1961,9 +1959,10 @@ async function publishRun(
   let ramps: RampApi | null = null
   let maps: ConsoleApi | null = null
   let assetsApi: AssetsApi | null = null
+  let token = ''
   if (config.server) {
     try {
-      const token = await readCredential(root, ctx)
+      token = await readCredential(root, ctx)
       api = new AdminApi(config.server, token, ctx.fetch)
       if (config.console) binaries = new BinariesApi(config.console, token, ctx.fetch)
       if (config.console) ramps = new RampApi(config.console, token, ctx.fetch)
@@ -2132,6 +2131,20 @@ async function publishRun(
       ctx.out(await uploadAssets(assetsApi as AssetsApi, item as Built & { assets: CollectedAssets }))
     signed.push({ item, text, signature })
   }
+  // Between the uploads and the first release, so a release and its patches appear together. It never throws.
+  const patches = await makePatches(ctx, {
+    root,
+    config,
+    channel,
+    token,
+    privatePem: privatePem as string,
+    targets: signed.map(({ item }) => ({
+      platform: item.platform,
+      frameworkId: item.frameworkId,
+      bundle: item.bytecode,
+    })),
+    off: options.noPatches,
+  })
   for (const { item, text, signature } of signed) {
     let created: Release
     try {
@@ -2141,6 +2154,7 @@ async function publishRun(
         bundle: item.bytecode,
         rolloutPercent: options.rollout,
         stopped: options.stopped,
+        patches: patches.get(item.platform),
       })
     } catch (error) {
       if (options.critical && isUnknownManifestField(error, 'critical')) throw new CliError(TOO_OLD_FOR_CRITICAL)
@@ -2166,6 +2180,12 @@ async function publishRun(
           `Published ${item.platform} release ${name} at ${options.rollout}%, but its ramp was not set (${why}). Set it with: torq rollout ${name} --platform ${item.platform}${channelFlag} ${rampFlags(options.ramp)}`,
         )
       }
+    }
+    const sent = Object.keys(patches.get(item.platform) ?? {}).length
+    if (sent > 0 && typeof created.patchCount === 'number' && created.patchCount !== sent) {
+      ctx.out(
+        `  note: the server kept ${created.patchCount} of ${sent} patches; \`torq patches\` says whether they are off`,
+      )
     }
     if (item.known === 'no') ctx.out('  warning: no device has reported this framework id; no device will receive it')
     for (const w of item.bytecodeWarnings) ctx.out(`  warning: ${bytecodeWarningText(item, w)}`)

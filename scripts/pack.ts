@@ -73,6 +73,7 @@ const MUST_HAVE: Record<string, string[]> = {
     'package/dist/bin.js',
     'package/dist/split-child.js',
     'package/dist/pin-child.js',
+    'package/dist/patch-child.js',
     'package/dist/ExpoConfigLoader.js',
     'package/dist/scrcpy-server-v5.1',
     'package/dist/server/worker.js',
