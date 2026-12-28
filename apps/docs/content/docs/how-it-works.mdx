@@ -89,6 +89,18 @@ The launch request gets 10 seconds. The bundle gets 10 minutes, and stops after 
 
 An Android build made with an older SDK cannot stop a silent download by itself, so there the bundle gets 60 seconds in all, enough for a 3 MB bundle at 0.5 Mbps. The same is true of a build old enough to download the bundle with `fetch`, on either platform.
 
+### Patched downloads
+
+`torq publish` also stores [patches](/docs/publishing#patches), and the launch answer names the one that starts from the bundle the device holds. The patch is not signed and not trusted: it is only a cheaper way to the bytes the signed manifest names.
+
+Before it downloads anything for a patch, the device checks that the bundle it holds, the running update or the one inside the store build, has exactly the SHA-256 the patch starts from. It then downloads the patch, rebuilds the new bundle into a temporary file, and checks that file's size and SHA-256 against the signed manifest. From there the release is checked and staged as after a full download.
+
+The whole try gets 15 seconds. If anything goes wrong, the same check downloads the full bundle: the file the patch starts from is missing or different, the server or the connection fails, the patch is damaged, the result is not the signed bundle, a write fails, the time runs out or memory does. None of this counts against the release. The device tries a patch once for a release. If the app ends in the middle of a try, the bundle that runs is untouched, and the next check downloads the full bundle.
+
+No try is made, and the full bundle downloads, when the running update is not confirmed yet, when another update waits for a restart, or when the bundle is over 16 MB.
+
+The `downloaded` event of a release a patch was tried for has a reason: `patch` when it worked, and otherwise why it did not: `patch:base`, `patch:network`, `patch:server`, `patch:transfer`, `patch:format`, `patch:hash`, `patch:storage`, `patch:time`, `patch:died` or `patch:error`. A disk that stays full can also show as `patch:died`, because the reason cannot be saved. Each try also writes one `TorqPatch` line to the system log with the sizes and times, which `adb logcat` or Console.app show.
+
 ### Files in an update
 
 A release can ship files, such as images and fonts, beside its bytecode. Its manifest then names an asset list in `assets`: a stored object that gives each file's key (its path in the bundle), SHA-256, size and where it comes from, the update or the binary the app was built with. The signature covers the list's hash, so the signature covers every file.
