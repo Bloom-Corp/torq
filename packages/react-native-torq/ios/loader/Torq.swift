@@ -133,7 +133,8 @@ public enum Torq {
         framework: "react-native",
         // The asset download runs steps on the store queue, from the thread `HybridTorq.fetchAssets` gives it.
         onStoreThread: { block in onStore(block) },
-        binaryHas: { key, sha256 in TorqBinaryAssets.holds(key: key, sha256: sha256) }))
+        binaryHas: { key, sha256 in TorqBinaryAssets.holds(key: key, sha256: sha256) },
+        embeddedBundle: { Bundle.main.url(forResource: "main", withExtension: "jsbundle") }))
     guard !built.unavailable else {
       // `state.json` exists and cannot be read (a launch before the first unlock). Torq is off for this call and
       // nothing is deleted. A later `bundleURL()`, such as a reload after the unlock, builds the store again.

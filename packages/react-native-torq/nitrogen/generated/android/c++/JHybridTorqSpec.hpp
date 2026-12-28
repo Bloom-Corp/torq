@@ -64,6 +64,7 @@ namespace margelo::nitro::torq::reactnative {
     std::shared_ptr<Promise<std::string>> fetchAssets(const std::string& manifest, const std::string& signature, const std::string& frameworkId) override;
     std::shared_ptr<Promise<std::string>> fetchLaunch(const std::string& url, const std::string& body, double deadlineMs) override;
     std::shared_ptr<Promise<std::string>> downloadUpdate(const std::string& manifest, const std::string& signature, const std::string& url, const std::string& frameworkId, double deadlineMs) override;
+    std::shared_ptr<Promise<std::string>> downloadUpdatePatched(const std::string& manifest, const std::string& signature, const std::string& url, const std::string& frameworkId, double deadlineMs, const std::string& patchSha256, const std::string& patchBase, double patchSize) override;
     std::string getLoadedAssets() override;
     void resetToEmbedded() override;
     std::string newLaunchNonce() override;

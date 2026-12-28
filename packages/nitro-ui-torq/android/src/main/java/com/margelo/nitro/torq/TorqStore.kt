@@ -57,6 +57,18 @@ class TorqEnvironment(
   val fetchRequest: (request: TorqRequest) -> TorqFetched = TorqAssets::httpRequest,
   /** Bytes free on the volume that holds `directory`. `File.usableSpace` also runs on the JVM test builds. */
   val freeBytes: () -> Long = { directory.usableSpace },
+  /** The store build's own bundle: the base of a patch when no update is held. Null when the SDK cannot open it. */
+  val embeddedBundle: () -> java.io.InputStream? = { null },
+  /** The one line each patch try writes. */
+  val log: (String) -> Unit = {},
+  /** This thread's CPU time, for that line. */
+  val threadCpuNanos: () -> Long = { 0L },
+  /** The patch attempt's time limit. Tests shorten it. */
+  val patchTimeMs: Int = TorqPatch.TIME_LIMIT_MS,
+  /** Writes and syncs the patch and the rebuilt bundle. Tests replace it with one that fails. */
+  val disk: TorqDisk = TorqDisk(),
+  /** Gets the next piece from the patch decoder. Tests replace it to fail inside the decoder. */
+  val patchPiece: (next: () -> ByteArray?) -> ByteArray? = { next -> next() },
 )
 
 /**
@@ -126,6 +138,23 @@ private class QueuedEvent(val id: String, val type: String, val updateId: String
     val json = JSONObject().put("id", id).put("type", type).put("updateId", updateId)
     if (reason != null) json.put("reason", reason)
     return json.put("day", day)
+  }
+}
+
+/**
+ * The one patch try of a release (patch-updates.md, section 6): written before it starts, so a release is tried once
+ * even when the app dies during it. [reason] is what its `downloaded` event will say.
+ */
+private class PatchNote(val id: String, var reason: String) {
+  fun toJson() = JSONObject().put("id", id).put("reason", reason)
+
+  companion object {
+    /** A reason this SDK cannot read (a newer SDK's, or damage) keeps the try and counts as an error. */
+    fun fromJson(json: JSONObject): PatchNote? {
+      val id = json.opt("id") as? String ?: return null
+      val reason = (json.opt("reason") as? String)?.takeIf { it.startsWith("patch") && it.length <= 32 }
+      return PatchNote(id, reason ?: "patch:error")
+    }
   }
 }
 
@@ -251,6 +280,9 @@ private class State(var installId: String, var binaryKey: String) {
   /** True once the app asked for notification permission or a push token. Left out of the file while false. */
   var pushOptIn = false
 
+  /** Left out of the file while there is none. A value that cannot be read counts as none. */
+  var patch: PatchNote? = null
+
   fun toJson(): JSONObject =
     JSONObject()
       .put("v", 1)
@@ -273,6 +305,7 @@ private class State(var installId: String, var binaryKey: String) {
         installReport?.let { json.put("installReport", it) }
         installSecret?.let { json.put("installSecret", it) }
         if (pushOptIn) json.put("pushOptIn", true)
+        patch?.let { json.put("patch", it.toJson()) }
       }
 
   companion object {
@@ -332,6 +365,7 @@ private class State(var installId: String, var binaryKey: String) {
       state.installReport = (json.opt("installReport") as? String)?.takeIf { it.isNotEmpty() }
       state.installSecret = (json.opt("installSecret") as? String)?.takeIf { it.isNotEmpty() }
       state.pushOptIn = json.opt("pushOptIn") == true
+      state.patch = json.optJSONObject("patch")?.let(PatchNote::fromJson)
       return state
     }
   }
@@ -451,6 +485,7 @@ class TorqStore(internal val env: TorqEnvironment) {
       state.rejected = mutableListOf()
       // The report is about an update of the old binary.
       state.installReport = null
+      state.patch = null
       state.binaryKey = env.binaryKey
     }
     // An update that ran and never became healthy fails before a staged one replaces it: the staged one would
@@ -990,11 +1025,15 @@ class TorqStore(internal val env: TorqEnvironment) {
    * placement. [file] is a verified temporary file in `updates/`; a file that fails a check is deleted, and one that is
    * placed is renamed into its release folder. Takes `fetching` and empties it, whatever it answers.
    */
-  internal fun stageFile(manifest: String, parsed: ParsedManifest, file: File): String {
+  internal fun stageFile(manifest: String, parsed: ParsedManifest, file: File, patch: String? = null): String {
+    // The patch gave the signed bytes, so whatever follows is about the release, not the patch.
+    if (patch != null) notePatchInMemory(parsed.id, patch)
     val held = fetching
     fetching = mutableSetOf()
     fun discard(reason: String): String {
       file.delete()
+      // The patch gave the bytes and they could not be kept: the next download must not report that it worked.
+      if (patch != null && reason == "write_failed") notePatch(parsed.id, "patch:storage")
       return reason
     }
     val version = TorqVerify.hermesVersion(file)
@@ -1029,9 +1068,48 @@ class TorqStore(internal val env: TorqEnvironment) {
     }
     state.pending = BundleRef(parsed.id, parsed.frameworkId)
     state.binaryFrameworkId = parsed.frameworkId
-    queueEvent("downloaded", parsed.id)
+    // A patch tried for this release, now or in an earlier check, is this event's reason.
+    val tried = state.patch?.takeIf { it.id == parsed.id }
+    queueEvent("downloaded", parsed.id, tried?.reason)
+    if (tried != null) state.patch = null
     save()
     return ""
+  }
+
+  // Patches: `rebuildFromPatch` runs these inside `env.onStoreThread`.
+
+  internal sealed class PatchStart {
+    /** No try: the full bundle. */
+    object Skip : PatchStart()
+
+    /** The try is on disk. The base is [current], or the embedded bundle when null. */
+    class Attempt(val current: File?) : PatchStart()
+  }
+
+  /**
+   * Steps 2 and 3 of section 6. No try when one was made for this release, when another release is staged (a reload
+   * during the try would start it) or the running one is not confirmed (the app dying would count against it). Nor when
+   * the try cannot be saved first.
+   */
+  internal fun beginPatch(id: String): PatchStart {
+    if (state.patch?.id == id || state.pending != null || state.current?.confirmed == false) return PatchStart.Skip
+    state.patch = PatchNote(id, "patch:died")
+    if (!save()) {
+      notePatchInMemory(id, "patch:storage")
+      return PatchStart.Skip
+    }
+    // Not `loaded`, which differs after a reset: this is what the launch request named.
+    return PatchStart.Attempt(state.current?.let { fileFor(relativeFile(it.id)) })
+  }
+
+  private fun notePatchInMemory(id: String, reason: String) {
+    state.patch?.let { if (it.id == id) it.reason = reason }
+  }
+
+  /** How the try ended. The reason stays until the release is staged. */
+  internal fun notePatch(id: String, reason: String) {
+    notePatchInMemory(id, reason)
+    save()
   }
 
   /** What the presence check found: the key-to-file map of what the update supplies, and the fonts it ships. */

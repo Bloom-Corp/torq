@@ -29,6 +29,7 @@ import {
   statefulNative,
   update,
   withDownloadUpdate,
+  withDownloadUpdatePatched,
   withFetchLaunch,
   withInstallReport,
   type FakeNative,
@@ -2285,6 +2286,56 @@ describe('the bundle download in native code', () => {
     expect(b.sent[0]?.url).toContain('/v1/bundles/')
     expect(names(onlyLaunch)).toContain('stageUpdate')
   })
+
+  const patch = { sha256: 'a'.repeat(64), base: 'b'.repeat(64), size: 19_000 }
+  const offering = (value: unknown) => json(update(manifestText(), { patch: value }))
+
+  test('an offered patch goes to downloadUpdatePatched with the arguments of downloadUpdate', async () => {
+    const native = withDownloadUpdatePatched(withDownloadUpdate(withInstallReport(fakeNative()), ''), '')
+    const manifest = manifestText()
+    const { options } = launchHarness(native, [json(update(manifest, { patch }))])
+    expect(await runLaunchCheck(options)).toMatchObject({ kind: 'staged' })
+    expect(names(native)).not.toContain('downloadUpdate')
+    expect(native.calls.find((c) => c.name === 'downloadUpdatePatched')?.args).toEqual([
+      manifest,
+      'sig',
+      'https://torq.example.workers.dev/v1/bundles/abc',
+      FRAMEWORK_ID,
+      DOWNLOAD_TIMEOUT_MS,
+      patch.sha256,
+      patch.base,
+      patch.size,
+    ])
+    expect(reportOf(native)).toEqual({ outcome: 'staged' })
+  })
+
+  test('a binary without downloadUpdatePatched downloads the full bundle, checked on each launch', async () => {
+    const native = withDownloadUpdate(fakeNative(), '')
+    const run = () => runLaunchCheck(launchHarness(native, [offering(patch)]).options)
+    expect(await run()).toMatchObject({ kind: 'staged' })
+    expect(names(native)).toContain('downloadUpdate')
+    withDownloadUpdatePatched(native, '')
+    expect(await run()).toMatchObject({ kind: 'staged' })
+    expect(names(native)).toContain('downloadUpdatePatched')
+  })
+
+  for (const [name, value] of Object.entries({
+    missing: undefined,
+    'not an object': 'patch',
+    'a short hash': { ...patch, sha256: 'a'.repeat(63) },
+    'an uppercase base': { ...patch, base: 'B'.repeat(64) },
+    'a hash that is not text': { ...patch, base: 1 },
+    'a fraction': { ...patch, size: 19.5 },
+    'a size under 9': { ...patch, size: 8 },
+    'a size that is text': { ...patch, size: '19000' },
+  })) {
+    test(`a patch offer that is ${name} is not passed to native`, async () => {
+      const native = withDownloadUpdatePatched(withDownloadUpdate(fakeNative(), ''), '')
+      expect(await runLaunchCheck(launchHarness(native, [offering(value)]).options)).toMatchObject({ kind: 'staged' })
+      expect(names(native)).toContain('downloadUpdate')
+      expect(names(native)).not.toContain('downloadUpdatePatched')
+    })
+  }
 
   test('an incompatible release is refused in JavaScript: no download request', async () => {
     const native = withDownloadUpdate(fakeNative(), '')

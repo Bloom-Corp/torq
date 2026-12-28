@@ -7,6 +7,7 @@ import com.margelo.nitro.core.ArrayBuffer
 import com.margelo.nitro.core.Promise
 import com.margelo.nitro.torq.TorqAssets
 import com.margelo.nitro.torq.TorqNotifications
+import com.margelo.nitro.torq.TorqPatch
 import com.margelo.nitro.torq.TorqVerify
 import java.util.concurrent.Executors
 import androidx.annotation.Keep
@@ -104,6 +105,30 @@ class HybridTorq : HybridTorqSpec() {
         promise.resolve(
           if (torq == null) "invalid"
           else TorqAssets.downloadUpdate(torq.store, manifest, signature, url, torq.binary.frameworkId, TorqAssets.deadline(deadlineMs))
+        )
+      } catch (error: Throwable) {
+        promise.reject(error)
+      }
+    }
+    return promise
+  }
+
+  override fun downloadUpdatePatched(
+    manifest: String, signature: String, url: String, frameworkId: String, deadlineMs: Double,
+    patchSha256: String, patchBase: String, patchSize: Double,
+  ): Promise<String> {
+    val promise = Promise<String>()
+    assetsExecutor.execute {
+      try {
+        val torq = runtime()
+        // The framework id is the binary's own, never the one JavaScript passes (design, section 2).
+        promise.resolve(
+          if (torq == null) "invalid"
+          else
+            TorqAssets.downloadUpdatePatched(
+              torq.store, manifest, signature, url, torq.binary.frameworkId, TorqAssets.deadline(deadlineMs),
+              TorqPatch.Offer(patchSha256, patchBase, patchSize),
+            )
         )
       } catch (error: Throwable) {
         promise.reject(error)

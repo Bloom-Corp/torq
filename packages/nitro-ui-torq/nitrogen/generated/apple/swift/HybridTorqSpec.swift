@@ -32,6 +32,7 @@ public protocol HybridTorqSpec_protocol: HybridTorqSpec_base, HybridObject {
   static func fetchAssets(manifest: String, signature: String, frameworkId: String) throws -> any Promise<String>
   static func fetchLaunch(url: String, body: String, deadlineMs: Double) throws -> any Promise<String>
   static func downloadUpdate(manifest: String, signature: String, url: String, frameworkId: String, deadlineMs: Double) throws -> any Promise<String>
+  static func downloadUpdatePatched(manifest: String, signature: String, url: String, frameworkId: String, deadlineMs: Double, patchSha256: String, patchBase: String, patchSize: Double) throws -> any Promise<String>
   static func getLoadedAssets() throws -> String
   static func readAssetFile(key: String) throws -> ArrayBuffer
   static func resetToEmbedded() throws -> Void

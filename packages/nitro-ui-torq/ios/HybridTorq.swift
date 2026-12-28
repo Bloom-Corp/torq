@@ -67,6 +67,21 @@ final class HybridTorq: HybridTorqSpec {
     }
   }
 
+  static func downloadUpdatePatched(
+    manifest: String, signature: String, url: String, frameworkId: String, deadlineMs: Double, patchSha256: String,
+    patchBase: String, patchSize: Double
+  ) throws -> any Promise<String> {
+    // As `downloadUpdate`.
+    nonisolated(unsafe) let store = MainActor.assumeIsolated { TorqRuntime.store }
+    return .parallel(.global(qos: .utility)) {
+      guard let store else { return "invalid" }
+      return TorqAssets.downloadUpdatePatched(
+        store: store, manifest: manifest, signature: signature, url: url, frameworkId: frameworkId,
+        deadlineMs: TorqAssets.deadline(fromJavaScript: deadlineMs),
+        patch: TorqPatch.Offer(sha256: patchSha256, base: patchBase, size: patchSize))
+    }
+  }
+
   static func getLoadedAssets() throws -> String {
     MainActor.assumeIsolated { TorqRuntime.store?.loadedAssets() ?? "" }
   }

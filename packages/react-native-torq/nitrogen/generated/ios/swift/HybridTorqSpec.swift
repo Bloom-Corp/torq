@@ -23,6 +23,7 @@ public protocol HybridTorqSpec_protocol: HybridObject {
   func fetchAssets(manifest: String, signature: String, frameworkId: String) throws -> Promise<String>
   func fetchLaunch(url: String, body: String, deadlineMs: Double) throws -> Promise<String>
   func downloadUpdate(manifest: String, signature: String, url: String, frameworkId: String, deadlineMs: Double) throws -> Promise<String>
+  func downloadUpdatePatched(manifest: String, signature: String, url: String, frameworkId: String, deadlineMs: Double, patchSha256: String, patchBase: String, patchSize: Double) throws -> Promise<String>
   func getLoadedAssets() throws -> String
   func resetToEmbedded() throws -> Void
   func newLaunchNonce() throws -> String

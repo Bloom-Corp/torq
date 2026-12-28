@@ -31,10 +31,11 @@ interface Row {
   into: string[]
 }
 
-const IOS = ['TorqStore.swift', 'TorqAssets.swift', 'TorqVerify.swift', 'TorqConfig.swift']
+const IOS = ['TorqStore.swift', 'TorqAssets.swift', 'TorqPatch.swift', 'TorqVerify.swift', 'TorqConfig.swift']
 const KOTLIN = [
   'TorqStore.kt',
   'TorqAssets.kt',
+  'TorqPatch.kt',
   'TorqVerify.kt',
   'TorqBase64.kt',
   'TorqConfig.kt',

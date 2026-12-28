@@ -30,6 +30,16 @@ struct TorqEnvironment {
   /// Bytes free on the volume that holds `directory`. Nil (the default) means `TorqAssets.freeBytes(in: directory)`; a
   /// stored property's default cannot read `directory`, hence the optional.
   var freeBytes: (() -> Int64)? = nil
+  /// The store build's own bundle: the base of a patch when no update is held. Nil when the SDK cannot find it.
+  var embeddedBundle: () -> URL? = { nil }
+  /// The one line each patch try writes.
+  var log: (String) -> Void = TorqPatch.log
+  /// The patch attempt's time limit. Tests shorten it.
+  var patchTimeMs: Int = TorqPatch.timeLimitMs
+  /// Writes and syncs the patch and the rebuilt bundle. Tests replace it with one that fails.
+  var disk = TorqDisk()
+  /// Gets the next piece from the patch decoder. Tests replace it to fail inside the decoder.
+  var patchPiece: (_ next: () throws -> Data?) throws -> Data? = { next in try next() }
 }
 
 struct BundleRef: Codable, Equatable {
@@ -91,6 +101,26 @@ struct SentFeedback: Codable, Equatable {
   var checkedAt: Int64
 }
 
+/// The one patch try of a release (patch-updates.md, section 6): written before it starts, so a release is tried once
+/// even when the app dies during it. `reason` is what its `downloaded` event will say.
+struct PatchNote: Codable, Equatable {
+  var id: String
+  var reason: String
+
+  init(id: String, reason: String) {
+    self.id = id
+    self.reason = reason
+  }
+
+  /// A reason this SDK cannot read (a newer SDK's, or damage) keeps the try and counts as an error.
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    id = try container.decode(String.self, forKey: .id)
+    let text = (try? container.decode(String.self, forKey: .reason)) ?? ""
+    reason = text.hasPrefix("patch") && text.count <= 32 ? text : "patch:error"
+  }
+}
+
 /// Decodes one array element, or reads as nil when that element is malformed, so one bad entry does not drop the rest.
 private struct Lossy<Value: Decodable>: Decodable {
   var value: Value?
@@ -130,11 +160,13 @@ struct TorqState: Codable, Equatable {
   /// True once the app asked for notification permission or a push token. iOS registers for remote notifications on
   /// every launch after that, as Apple asks. Left out of the file while false.
   var pushOptIn: Bool
+  /// Left out of the file while there is none. A value that cannot be read counts as none.
+  var patch: PatchNote?
 
   enum CodingKeys: String, CodingKey {
     case v, installId, binaryKey, binaryFrameworkId, current, previous, pending, failed, rejected, events, lastActiveDay
     case announcements, dismissedAnnouncements, feedbackQueue, sentFeedback, statementSeq, installReport
-    case installSecret, pushOptIn
+    case installSecret, pushOptIn, patch
   }
 
   init(
@@ -195,6 +227,7 @@ struct TorqState: Codable, Equatable {
     let secret = (try? container.decodeIfPresent(String.self, forKey: .installSecret)) ?? nil
     installSecret = secret?.isEmpty == false ? secret : nil
     pushOptIn = (try? container.decodeIfPresent(Bool.self, forKey: .pushOptIn)) ?? false
+    patch = (try? container.decodeIfPresent(PatchNote.self, forKey: .patch)) ?? nil
   }
 
   func encode(to encoder: Encoder) throws {
@@ -218,6 +251,7 @@ struct TorqState: Codable, Equatable {
     if let installReport { try container.encode(installReport, forKey: .installReport) }
     if let installSecret { try container.encode(installSecret, forKey: .installSecret) }
     if pushOptIn { try container.encode(pushOptIn, forKey: .pushOptIn) }
+    if let patch { try container.encode(patch, forKey: .patch) }
   }
 }
 
@@ -365,6 +399,7 @@ final class TorqStore {
       state.rejected = []
       // The report is about an update of the old binary.
       state.installReport = nil
+      state.patch = nil
       state.binaryKey = env.binaryKey
     }
     // An update that ran and never became healthy fails before a staged one replaces it: the staged one would
@@ -918,11 +953,15 @@ final class TorqStore {
   /// What `stageUpdate` does after the size and SHA-256 check: the checks that read the file or the store, then the
   /// placement. `file` is a verified temporary file in `updates/`; a file that fails a check is deleted, and one that is
   /// placed is renamed into its release folder. Takes `fetching` and empties it, whatever it answers.
-  func stageFile(manifest: String, parsed: ParsedManifest, file: URL) -> String {
+  func stageFile(manifest: String, parsed: ParsedManifest, file: URL, patch: String? = nil) -> String {
+    // The patch gave the signed bytes, so whatever follows is about the release, not the patch.
+    if let patch { notePatchInMemory(parsed.id, reason: patch) }
     let held = fetching
     fetching = []
     func discard(_ reason: String) -> String {
       try? FileManager.default.removeItem(at: file)
+      // The patch gave the bytes and they could not be kept: the next download must not report that it worked.
+      if patch != nil && reason == "write_failed" { notePatch(parsed.id, reason: "patch:storage") }
       return reason
     }
     guard let version = TorqVerify.hermesVersion(ofFile: file), version == embeddedVersion else {
@@ -957,9 +996,47 @@ final class TorqStore {
     }
     state.pending = BundleRef(id: parsed.id, frameworkId: parsed.frameworkId)
     state.binaryFrameworkId = parsed.frameworkId
-    queueEvent("downloaded", updateId: parsed.id)
+    // A patch tried for this release, now or in an earlier check, is this event's reason.
+    let tried = state.patch?.id == parsed.id ? state.patch : nil
+    queueEvent("downloaded", updateId: parsed.id, reason: tried?.reason)
+    if tried != nil { state.patch = nil }
     save()
     return ""
+  }
+
+  // MARK: Patches
+  //
+  // `TorqAssets.rebuildFromPatch` runs these inside `env.onStoreThread`.
+
+  enum PatchStart {
+    /// No try: the full bundle.
+    case skip
+    /// The try is on disk. The base is this file, or the embedded bundle when nil.
+    case attempt(URL?)
+  }
+
+  /// Steps 2 and 3 of section 6. No try when one was made for this release, when another release is staged (a reload
+  /// during the try would start it) or the running one is not confirmed (the app dying would count against it).
+  /// Nor when the try cannot be saved first.
+  func beginPatch(_ id: String) -> PatchStart {
+    guard state.patch?.id != id, state.pending == nil, state.current?.confirmed != false else { return .skip }
+    state.patch = PatchNote(id: id, reason: "patch:died")
+    guard save() else {
+      notePatchInMemory(id, reason: "patch:storage")
+      return .skip
+    }
+    // Not `loaded`, which differs after a reset: this is what the launch request named.
+    return .attempt(state.current.map { fileURL(forRelative: Self.relativeFile(for: $0.id)) })
+  }
+
+  private func notePatchInMemory(_ id: String, reason: String) {
+    if state.patch?.id == id { state.patch?.reason = reason }
+  }
+
+  /// How the try ended. The reason stays until the release is staged.
+  func notePatch(_ id: String, reason: String) {
+    notePatchInMemory(id, reason: reason)
+    save()
   }
 
   enum OfferCheck {

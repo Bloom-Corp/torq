@@ -34,7 +34,8 @@ enum TorqRuntime {
         binaryHas: { key, _ in
           guard let name = TorqAssets.fontName(ofKey: key) else { return false }
           return hasFont(name)
-        }))
+        },
+        embeddedBundle: { Bundle.main.url(forResource: "main", withExtension: "hbc") }))
     // `state.json` exists and cannot be read (a launch before the first unlock): Torq is off for this process.
     return built.unavailable ? nil : built
   }()

@@ -107,6 +107,16 @@ namespace margelo::nitro::torq {
     return std::move(__result.value());
   }
 
+  Promise<swift::String> HybridTorqSpecSwift::downloadUpdatePatched(const swift::String& manifest, const swift::String& signature, const swift::String& url, const swift::String& frameworkId, double deadlineMs, const swift::String& patchSha256, const swift::String& patchBase, double patchSize) {
+    auto __result = withCxxResult<Promise<swift::String>>([&](void* __outResult) {
+      return ::Torq::HybridTorqSpec_cxx::downloadUpdatePatched(manifest, signature, url, frameworkId, deadlineMs, patchSha256, patchBase, patchSize, __outResult);
+    });
+    if (__result.hasError()) [[unlikely]] {
+      std::rethrow_exception(__result.error());
+    }
+    return std::move(__result.value());
+  }
+
   swift::String HybridTorqSpecSwift::getLoadedAssets() {
     auto __result = receiveSwiftResult<swift::String>([&](const void* __onResult) {
       return ::Torq::HybridTorqSpec_cxx::getLoadedAssets(__onResult);
@@ -285,6 +295,7 @@ namespace margelo::nitro::torq {
       clazz.registerStaticHybridMethod("fetchAssets", &HybridTorqSpecSwift::fetchAssets);
       clazz.registerStaticHybridMethod("fetchLaunch", &HybridTorqSpecSwift::fetchLaunch);
       clazz.registerStaticHybridMethod("downloadUpdate", &HybridTorqSpecSwift::downloadUpdate);
+      clazz.registerStaticHybridMethod("downloadUpdatePatched", &HybridTorqSpecSwift::downloadUpdatePatched);
       clazz.registerStaticHybridMethod("getLoadedAssets", &HybridTorqSpecSwift::getLoadedAssets);
       clazz.registerStaticHybridMethod("readAssetFile", &HybridTorqSpecSwift::readAssetFile);
       clazz.registerStaticHybridMethod("resetToEmbedded", &HybridTorqSpecSwift::resetToEmbedded);

@@ -729,9 +729,19 @@ async function stageOffered(
   return { outcome: { ...failed(`staging:${reason}`), label }, install: installForStageReason(reason) }
 }
 
+/** The answer's patch, when it is well formed: two SHA-256 hashes and a whole number of at least 9. */
+function readPatch(value: unknown): { sha256: string; base: string; size: number } | null {
+  if (typeof value !== 'object' || value === null) return null
+  const { sha256, base, size } = value as Record<string, unknown>
+  const isHash = (hash: unknown): hash is string => typeof hash === 'string' && /^[0-9a-f]{64}$/.test(hash)
+  if (!isHash(sha256) || !isHash(base) || typeof size !== 'number' || !Number.isInteger(size) || size < 9) return null
+  return { sha256, base, size }
+}
+
 /**
- * Native `downloadUpdate`: checks the manifest, writes the bundle to disk up to its signed size and stages it. Answers
- * `''` (staged), `same`, `missing`, `server:<status>`, `network`, `storage`, or a staging reason. A throw is `threw`.
+ * Native `downloadUpdate`, or `downloadUpdatePatched` when the answer offers a patch and the binary has it: checks the
+ * manifest, writes the bundle to disk up to its signed size and stages it. Answers `''` (staged), `same`, `missing`,
+ * `server:<status>`, `network`, `storage`, or a staging reason. A throw is `threw`.
  */
 async function downloadNatively(
   options: LaunchCheckOptions,
@@ -742,13 +752,19 @@ async function downloadNatively(
   // Every iOS binary stops after 30 seconds without data. An Android one says so, else only the deadline stops it.
   const idleStops = config.platform === 'ios' || config.downloadIdleLimit === true
   try {
-    return await options.native.downloadUpdate!(
+    const bundle = [
       answer.manifest,
       answer.signature,
       `${server}${answer.bundleUrl}`,
       options.frameworkId,
       idleStops ? DOWNLOAD_TIMEOUT_MS : UNCAPPED_DOWNLOAD_TIMEOUT_MS,
-    )
+    ] as const
+    const patch = readPatch(answer.patch)
+    // Checked each time: an update's JavaScript can be newer than the binary under it.
+    if (patch !== null && typeof options.native.downloadUpdatePatched === 'function') {
+      return await options.native.downloadUpdatePatched(...bundle, patch.sha256, patch.base, patch.size)
+    }
+    return await options.native.downloadUpdate!(...bundle)
   } catch {
     return 'threw'
   }

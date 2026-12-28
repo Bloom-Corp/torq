@@ -204,6 +204,9 @@ object Torq {
         },
         // React Native updates carry no fonts: their manifests have empty classes and images.
         hasFont = { false },
+        embeddedBundle = { context.assets.open("index.android.bundle") },
+        log = { Log.i(TAG, it) },
+        threadCpuNanos = { android.os.Debug.threadCpuTimeNanos() },
         today = { synchronized(day) { day.format(Date()) } },
         newUUID = { UUID.randomUUID().toString() },
         nowMs = { System.currentTimeMillis() },

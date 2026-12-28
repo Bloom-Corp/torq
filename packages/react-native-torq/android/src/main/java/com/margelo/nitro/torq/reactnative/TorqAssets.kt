@@ -43,6 +43,12 @@ class TorqRequest(
 /** The deadline of a [TorqRequest] passed. */
 class TorqTimeoutException : IOException("The request's deadline passed")
 
+/** How a downloaded file reaches the disk. Tests replace these to play a full disk, a short write or a failing sync. */
+class TorqDisk(
+  val write: (java.io.FileOutputStream, ByteArray) -> Unit = { out, piece -> out.write(piece) },
+  val sync: (java.io.FileOutputStream) -> Unit = { out -> out.fd.sync() },
+)
+
 /** One entry of an asset list. */
 internal class TorqAssetEntry(val key: String, val sha256: String, val size: Long, val from: String) {
   /** The name in the asset store: the content hash and the key's extension, lowercased. */
@@ -197,7 +203,9 @@ object TorqAssets {
    * mismatch is `HASH`, a read error (a timeout too) `NETWORK`, a write error `STORAGE`; the file is deleted on every
    * failure, and the caller owns it on success.
    */
-  internal fun downloadToTemporary(fetched: TorqFetched, size: Long, sha256: String, folder: File): Temporary {
+  internal fun downloadToTemporary(
+    fetched: TorqFetched, size: Long, sha256: String, folder: File, disk: TorqDisk = TorqDisk(),
+  ): Temporary {
     val temporary = File(folder, ".tmp-${UUID.randomUUID()}")
     var finished = false
     try {
@@ -212,10 +220,10 @@ object TorqAssets {
           // More bytes than the signed size is a mismatch; stop reading.
           if (total > size) return Temporary.Failure(Downloaded.HASH)
           digest.update(piece)
-          out.write(piece)
+          disk.write(out, piece)
         }
         out.flush()
-        out.fd.sync()
+        disk.sync(out)
       } catch (_: IOException) {
         return Temporary.Failure(Downloaded.STORAGE)
       } finally {
@@ -285,6 +293,20 @@ object TorqAssets {
    */
   fun downloadUpdate(
     store: TorqStore, manifest: String, signature: String, url: String, frameworkId: String, deadlineMs: Int,
+  ): String = downloadBundle(store, manifest, signature, url, frameworkId, deadlineMs, null)
+
+  /**
+   * `downloadUpdatePatched`: as [downloadUpdate], and it first tries to rebuild the bundle from [patch] and what the
+   * device holds. The same answers: a patch that fails for any reason is followed by the full bundle in this call.
+   */
+  fun downloadUpdatePatched(
+    store: TorqStore, manifest: String, signature: String, url: String, frameworkId: String, deadlineMs: Int,
+    patch: TorqPatch.Offer,
+  ): String = downloadBundle(store, manifest, signature, url, frameworkId, deadlineMs, patch)
+
+  private fun downloadBundle(
+    store: TorqStore, manifest: String, signature: String, url: String, frameworkId: String, deadlineMs: Int,
+    patch: TorqPatch.Offer?,
   ): String {
     lock.lock()
     try {
@@ -299,7 +321,15 @@ object TorqAssets {
         onStore(store) { store.endFetching() }
         return answer
       }
-      val fetched = try { env.fetchRequest(TorqRequest(url, deadlineMs = deadlineMs)) } catch (_: Exception) {
+      var deadline = deadlineMs
+      if (patch != null) {
+        val started = System.nanoTime()
+        val file = rebuildFromPatch(store, parsed, patch, minOf(deadlineMs, env.patchTimeMs))
+        if (file != null) return onStore(store) { store.stageFile(manifest, parsed, file, "patch") }
+        // The full download has what is left of the call's own limit.
+        deadline = (deadlineMs - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)).toInt().coerceAtLeast(0)
+      }
+      val fetched = try { env.fetchRequest(TorqRequest(url, deadlineMs = deadline)) } catch (_: Exception) {
         return ended("network")
       }
       try {
@@ -327,7 +357,7 @@ object TorqAssets {
   // The entry point
 
   /** Runs [body] on the store's thread and returns its result. `env.onStoreThread` runs the block before it returns. */
-  private fun <T> onStore(store: TorqStore, body: () -> T): T {
+  internal fun <T> onStore(store: TorqStore, body: () -> T): T {
     var result: Any? = null
     store.env.onStoreThread { result = body() }
     @Suppress("UNCHECKED_CAST")

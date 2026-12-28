@@ -199,6 +199,16 @@ export function withDownloadUpdate<T extends FakeNative>(native: T, answer: stri
   return native
 }
 
+/** As `withDownloadUpdate`, for a binary that can apply patches. */
+export function withDownloadUpdatePatched<T extends FakeNative>(native: T, answer: string | Error): T {
+  native.downloadUpdatePatched = async (...args: [string, string, string, string, number, string, string, number]) => {
+    native.calls.push({ name: 'downloadUpdatePatched', args })
+    if (answer instanceof Error) throw answer
+    return answer
+  }
+  return native
+}
+
 export interface Sent {
   url: string
   init: any
