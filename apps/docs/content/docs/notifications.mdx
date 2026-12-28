@@ -134,7 +134,7 @@ A workflow is a list of steps. Each runs for one recipient, in order.
 | `batch` | Collects activities for a recipient into one digest. See [Digests](#digests). |
 | `branch` | Picks the first branch whose conditions hold, or the default, and runs its steps. |
 
-Any step can carry `conditions`. All must hold, or the step is skipped. A condition is a `variable`, an `operator` and an `argument`. The variables are `data.*` (what the trigger sent), `recipient.*` (`kind`, `id`, `locale`, `timezone` and the user's properties), `install.*` (`platform`, `channel`, `binaryVersion`, `framework`) and `refs.<ref>.status`. `install.*` exists only when the run's install set has exactly one install. A condition on it is false otherwise. `version_at_least` compares versions as numbers, so `1.10.0` is at least `1.4.0`.
+Any step can carry `conditions`. All must hold, or the step is skipped. A condition is a `variable`, an `operator` and an `argument`. The variables are `data.*` (what the trigger sent), `recipient.*` (`kind`, `id`, `locale`, `timezone` and the user's properties), `install.*` (`platform`, `channel`, `binaryVersion`, `framework`) and `refs.<ref>.status`. A user's own `locale` and `timezone` win; without them, they come from the most recently registered of the installs the run reaches. `install.*` exists only when the run's install set has exactly one install. A condition on it is false otherwise. `version_at_least` compares versions as numbers, so `1.10.0` is at least `1.4.0`.
 
 A step with a `ref` can be read by later steps: `refs.push.status` is what became of it (`queued`, `sent`, `skipped`, `undelivered` and so on), so a workflow can send an inbox message when the push was skipped.
 
