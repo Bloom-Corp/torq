@@ -3,7 +3,9 @@ import { mkdir, mkdtemp } from 'node:fs/promises'
 import { generateKeyPairSync } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { constants, crc32, inflateRawSync } from 'node:zlib'
 import { generateKeyPair, parseManifest, sha256Hex, verifyManifest, type Ramp } from 'torq-protocol'
+import { GZIP_MAX_BYTES, GZIP_PIECE_BYTES } from 'torq-server/src/gzip-pieces'
 import type { BuildDeps } from '../src/bundle/build'
 import type { IndexMap } from '../src/bundle/maps'
 import type { SplitFont, SplitRequest } from '../src/bundle/split'
@@ -48,9 +50,10 @@ const listQueries: string[] = []
 let currentRamps: Ramp[] = []
 /** What the fake console answers to a map upload: stored, a 503, or a 404 like a 0.4 server's. */
 let mapAnswer: 'stored' | 'unavailable' | 'old' = 'stored'
-/** What `PUT /v1/dash/bundles/<sha256>/gzip` answers: stored, a Worker out of CPU, or a server without the route. */
-let gzipAnswer: 'stored' | 'killed' | 'old' = 'stored'
-const gzipPuts: { sha256: string; body: Uint8Array }[] = []
+/** What the gzip routes answer: stored, a copy already there, a Worker out of CPU, or a server without them. */
+let gzipAnswer: 'stored' | 'there' | 'killed' | 'old' = 'stored'
+/** Each request of a copy, in order: a piece with its index, or the join with its list. */
+const gzipRequests: { sha256: string; index: number | null; body: Uint8Array }[] = []
 const mapUploads: { id: string; sha256: string | null; replace: string | null; body: Uint8Array<ArrayBuffer> }[] = []
 /** `map <id>` and `release <id>`, in the order the fake server got them. */
 const events: string[] = []
@@ -129,14 +132,16 @@ beforeAll(async () => {
         return Response.json({ sourceMap: info })
       }
       if (url.pathname === '/v1/dash/ramps') return Response.json({ current: currentRamps, ramps: [] })
-      const gzipRoute = /^\/v1\/dash\/bundles\/([0-9a-f]{64})\/gzip$/.exec(url.pathname)
-      if (gzipRoute && request.method === 'PUT') {
-        gzipPuts.push({ sha256: gzipRoute[1] as string, body: new Uint8Array(await request.arrayBuffer()) })
-        events.push('gzip')
+      const gzipRoute = /^\/v1\/dash\/bundles\/([0-9a-f]{64})\/gzip(?:\/(\d+))?$/.exec(url.pathname)
+      if (gzipRoute && request.method === (gzipRoute[2] === undefined ? 'POST' : 'PUT')) {
+        const index = gzipRoute[2] === undefined ? null : Number(gzipRoute[2])
+        const body = new Uint8Array(await request.arrayBuffer())
+        gzipRequests.push({ sha256: gzipRoute[1] as string, index, body })
+        events.push(index === null ? 'join' : 'piece')
         if (gzipAnswer === 'killed') return new Response('error code: 1102', { status: 503 })
         if (gzipAnswer === 'old')
           return Response.json({ error: 'not_found', message: 'no such route' }, { status: 404 })
-        return Response.json({ stored: true })
+        return Response.json({ stored: gzipAnswer === 'stored' })
       }
       if (url.pathname === '/v1/admin/releases' && request.method === 'GET') {
         listQueries.push(url.search)
@@ -925,13 +930,16 @@ describe('publish refuses the bytes of a stopped release that devices failed', (
 
 describe('the gzip copy of a bundle', () => {
   const compressible = new Uint8Array([...fakeBytecode, ...new Uint8Array(4000)])
-  const compressing: BuildDeps = { ...deps, compile: async () => ({ bytecode: new Uint8Array(compressible) }) }
 
-  async function published(answer: typeof gzipAnswer, args = ['publish', '--platform', 'ios']): Promise<string[]> {
+  async function published(
+    answer: typeof gzipAnswer,
+    args = ['publish', '--platform', 'ios'],
+    bytecode = compressible,
+  ): Promise<string[]> {
     reported = [FRAMEWORK_ID]
     posted.length = 0
     events.length = 0
-    gzipPuts.length = 0
+    gzipRequests.length = 0
     gzipAnswer = answer
     const config = join(root, 'torq.json')
     const before = await Bun.file(config).text()
@@ -939,7 +947,8 @@ describe('the gzip copy of a bundle', () => {
       // The upload is the console's, so this app has one.
       await Bun.write(config, JSON.stringify({ ...JSON.parse(before), console: `http://localhost:${server.port}` }))
       const { ctx, lines } = makeContext(root, env)
-      expect(await runPublish(ctx, options(args), compressing)).toBe(0)
+      const compiling: BuildDeps = { ...deps, compile: async () => ({ bytecode: new Uint8Array(bytecode) }) }
+      expect(await runPublish(ctx, options(args), compiling)).toBe(0)
       return lines
     } finally {
       gzipAnswer = 'stored'
@@ -947,28 +956,61 @@ describe('the gzip copy of a bundle', () => {
     }
   }
 
-  test('is uploaded after the release, under the hash of the bundle it inflates to', async () => {
-    const lines = await published('stored')
-    expect(events.filter((event) => !event.startsWith('map'))).toEqual([expect.stringMatching(/^release /), 'gzip'])
-    expect(gzipPuts[0]?.sha256).toBe(await sha256Hex(compressible))
-    expect(Bun.gunzipSync(gzipPuts[0]?.body as Uint8Array<ArrayBuffer>)).toEqual(compressible)
+  const uploads = () => events.filter((event) => !event.startsWith('map')).map((event) => event.split(' ')[0])
+
+  /** The pieces that were sent, in order of their index, joined and inflated as the server would. */
+  function inflated(): Uint8Array {
+    const pieces = gzipRequests.filter((request) => request.index !== null)
+    pieces.sort((a, b) => (a.index as number) - (b.index as number))
+    const parts = pieces.map((piece) => inflateRawSync(piece.body, { finishFlush: constants.Z_SYNC_FLUSH }))
+    return new Uint8Array(Buffer.concat(parts))
+  }
+
+  test('is uploaded after the release, a piece at a time, then joined', async () => {
+    // Three pieces.
+    const long = new Uint8Array(2 * GZIP_PIECE_BYTES + 100)
+    long.set(fakeBytecode)
+    const lines = await published('stored', ['publish', '--platform', 'ios'], long)
+    expect(uploads()).toEqual(['release', 'piece', 'piece', 'piece', 'join'])
+    expect(gzipRequests[0]?.index).toBe(0)
+    expect(new Set(gzipRequests.map((request) => request.sha256))).toEqual(new Set([await sha256Hex(long)]))
+    expect(inflated()).toEqual(long)
+    const join = JSON.parse(new TextDecoder().decode(gzipRequests.at(-1)?.body)) as { pieces: [number, number][] }
+    const sent = gzipRequests.slice(0, -1).sort((a, b) => (a.index as number) - (b.index as number))
+    expect(join.pieces).toEqual(
+      sent.map((piece, index) => [
+        piece.body.length,
+        crc32(long.subarray(index * GZIP_PIECE_BYTES, (index + 1) * GZIP_PIECE_BYTES)),
+      ]),
+    )
+    expect(lines.join('\n')).not.toContain('compressed copy')
+  })
+
+  test('sends one request and no more when a copy is already stored', async () => {
+    const long = new Uint8Array(2 * GZIP_PIECE_BYTES + 100)
+    long.set(fakeBytecode)
+    const lines = await published('there', ['publish', '--platform', 'ios'], long)
+    expect(uploads()).toEqual(['release', 'piece'])
     expect(lines.join('\n')).not.toContain('compressed copy')
   })
 
   test('is uploaded after every release, so it holds none back', async () => {
     await published('stored', ['publish'])
-    expect(events.filter((event) => !event.startsWith('map')).map((event) => event.split(' ')[0])).toEqual([
-      'release',
-      'release',
-      'gzip',
-      'gzip',
-    ])
+    expect(uploads()).toEqual(['release', 'release', 'piece', 'join', 'piece', 'join'])
+  })
+
+  test('is not made for a bundle over the largest the server joins, with one note', async () => {
+    const huge = new Uint8Array(GZIP_MAX_BYTES + 1)
+    huge.set(fakeBytecode)
+    const lines = await published('stored', ['publish', '--platform', 'ios'], huge)
+    expect(gzipRequests).toHaveLength(0)
+    expect(lines.filter((line) => line.includes('no compressed copy was stored'))).toHaveLength(1)
   })
 
   test('never fails a publish, and says so unless the server is older', async () => {
     const failed = await published('killed')
     expect(failed.filter((line) => line.startsWith('Published'))).toHaveLength(1)
-    expect(failed.join('\n')).toContain('no compressed copy was stored')
+    expect(failed.filter((line) => line.includes('no compressed copy was stored'))).toHaveLength(1)
     const older = await published('old')
     expect(older.filter((line) => line.startsWith('Published'))).toHaveLength(1)
     expect(older.join('\n')).not.toContain('compressed copy')

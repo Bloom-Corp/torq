@@ -16,15 +16,17 @@ const define = { __TORQ_VERSION__: JSON.stringify(pkg.version), __TORQ_SCHEMA__:
 
 // The device Worker serves every app launch and takes no runtime dependency. The console Worker is its own bundle.
 const workers = [
-  { entry: 'src/device.ts', name: 'worker.js' },
-  { entry: 'src/console.ts', name: 'console.js' },
+  { entry: 'src/device.ts', name: 'worker.js', external: [] },
+  // The console runs with Node compatibility, and checks gzip pieces with the runtime's own zlib.
+  { entry: 'src/console.ts', name: 'console.js', external: ['node:*'] },
 ]
-for (const { entry, name } of workers) {
+for (const { entry, name, external } of workers) {
   const result = await Bun.build({
     entrypoints: [entry],
     outdir: 'dist',
     naming: name,
     target: 'browser',
+    external,
     format: 'esm',
     minify: true,
     define,

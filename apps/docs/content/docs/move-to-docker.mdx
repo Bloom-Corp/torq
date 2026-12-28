@@ -11,7 +11,7 @@ It works only for a server on your own domain (`torq deploy --domain torq.exampl
 
 - The server address stays. Devices, apps and the console keep using it.
 - The server key changes. `prepare` makes a new key (K2) on your machine, and Cloudflare never receives it. Your release key signs a statement that names K2, so devices accept the new server's answers. Older store builds that trust your release key keep working.
-- Everything in the database moves: releases, rollouts, installs, events, members, tokens and alerts. So do the stored bundles, their gzip copies, source maps and feedback screenshots. A gzip copy that does not inflate to its bundle is left out with a warning, and the new server sends that bundle uncompressed.
+- Everything in the database moves: releases, rollouts, installs, events, members, tokens and alerts. So do the stored bundles, their gzip copies, source maps and feedback screenshots. A gzip copy that does not inflate to its bundle is left out with a warning, and the new server sends that bundle uncompressed. Pieces left by a gzip upload that did not finish are not moved.
 - While the move runs, the Workers answer `GET /v1/health` and `GET /v1/bundles/*` and nothing else. Launches fail, and a device keeps its installed bundle and its events and tries again at its next launch. Publishing, rollback and experiment changes are refused until cut-over. A ramp that is stepping blocks the move, so pause its release first.
 - The Workers are deleted at cut-over. The D1 database and the R2 bucket stay for 7 days, so you can still go back by hand.
 

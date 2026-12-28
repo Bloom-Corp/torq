@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
 import { imageType } from 'torq-server/src/feedback'
-import { GZIP_PREFIX, isGzipOf } from 'torq-server/src/gzip-copy'
+import { GZIP_PIECES_PREFIX, GZIP_PREFIX, isGzipOf } from 'torq-server/src/gzip-copy'
 import { CliError } from '../errors'
 import { inPool } from '../pool'
 
@@ -143,7 +143,8 @@ export async function stageObjects(
 ): Promise<StageResult> {
   const root = resolve(objectsDir)
   await mkdir(root, { recursive: true })
-  const keys = (await store.list('')).sort()
+  // Pieces of a gzip copy that were never joined are left behind: nothing reads them.
+  const keys = (await store.list('')).filter((key) => !key.startsWith(GZIP_PIECES_PREFIX)).sort()
   const result: StageResult = { downloaded: 0, present: 0, skipped: [], removed: 0 }
   // An object deleted from R2 since the last run goes from the folder too, so the host does not get a stale file.
   const inR2 = new Set(keys)

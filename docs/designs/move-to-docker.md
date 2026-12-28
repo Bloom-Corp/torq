@@ -819,9 +819,9 @@ from PR M1, and the key is skipped with a warning when neither knows it. R2's `S
 are the CLI's to write. It hashes every `<sha256>` key and the last part of every `maps/` key against its bytes, and a
 mismatch stops the command. `gzip/<sha256>`, a bundle's gzip copy (torq.md), has no content type. It is staged only when
 it inflates to the staged `<sha256>` object; a copy that does not is left out with a warning, because the server then
-sends the bundle. `export`'s checks inflate the staged copy of each live release's bundle again and stop on one that is
-wrong. A test writes the same keys through `createR2` (`r2-disk.ts:195`) and compares the two
-folders.
+sends the bundle. Keys under `gzip-pieces/`, pieces of a copy that was never joined, are not staged.
+`export`'s checks inflate the staged copy of each live release's bundle again and stop on one that is wrong. A test
+writes the same keys through `createR2` (`r2-disk.ts`) and compares the two folders.
 
 **Files** (`move-files.ts`). Each has a `version` (now `1`) and a reader that refuses an unknown version, a missing
 field or a wrong type, naming the file; `.torq/move/` is written with mode `0600`.

@@ -339,6 +339,15 @@ test("a bundle's gzip copy is staged only when it inflates to the bundle", async
   expect(new Uint8Array(await readFile(join(dir, 'gzip', sha(plain))))).toEqual(new Uint8Array(good))
 })
 
+test('pieces of a gzip copy that were never joined are left behind, without a word', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'torq-stage-'))
+  const plain = bytes('bundle bytes '.repeat(100))
+  const piece = `gzip-pieces/${sha(plain)}/524288/0-0000abcd`
+  const result = await stageObjects(bucket({ [sha(plain)]: plain, [piece]: bytes('a piece') }), dir)
+  expect(result).toEqual({ downloaded: 1, present: 0, skipped: [], removed: 0 })
+  expect(await listStaged(dir)).toEqual([sha(plain)])
+})
+
 test('no gzip copy is read before every bundle is staged', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'torq-stage-'))
   const plain = bytes('bundle bytes '.repeat(100))

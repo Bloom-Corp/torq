@@ -740,28 +740,105 @@ otherwise, so a browser form or `text/plain` request cannot reach them.
     devices verify. The release gets its label (below) from a trigger, and the
     server reads the row back to return it. Only a repeated release id is
     `duplicate_release`; any other constraint error is a 500 `internal`.
-*   `PUT /v1/dash/bundles/:sha256/gzip`, on the console Worker like the other
-    uploads: a gzip copy of a release's bundle, as the request body, with the
-    permission of a publish. `torq publish` sends it after the release, when
-    `torq.json` has a `console`, and never fails on it. The server takes it only
-    for a bundle some release has (404 otherwise), only when it is smaller than
-    that bundle (413), and only when it inflates to exactly the release's signed
-    `bundle.size` and to `:sha256` (400 `hash_mismatch`). The gzip trailer's
-    length must also be that size, and no gzip member may follow an empty one (400
-    `hash_mismatch`): not every client reads past the first member, and Bun, which
-    the Docker server runs on, does. It
-    stores the copy at `gzip/<sha256>` and answers `{"stored": true}`, or
-    `{"stored": false}` when one is there. A wrong copy would make devices reject
-    a good release for 24 hours, so nothing is stored unchecked. A copy damaged
-    after it was stored is not replaced by publishing again: delete
-    `gzip/<sha256>`, and devices get the bundle.
-    The check runs here, once per bundle, and never on a device's request. In
-    local workerd on an Apple-silicon Mac it took about 11 ms of CPU for a 3 MB
-    bundle and 60 ms for 20 MB, and the Workers free plan allows 10 ms a request.
-    So on the free plan Cloudflare may end the request: nothing is stored, the
-    publish still succeeds, and devices download the bundle. The real edge was
-    not measured. It is a request of its own for this reason. A Durable Object,
-    which has more CPU, is the next step if deployments hit it.
+*   `PUT /v1/dash/bundles/:sha256/gzip/:index` and `POST
+    /v1/dash/bundles/:sha256/gzip`, on the console Worker like the other uploads,
+    with the permission of a publish: the gzip copy of a release's bundle, sent
+    in pieces and then joined. `torq publish` sends it after the release, when
+    `torq.json` has a `console`, and never fails on it. It is in pieces because
+    the Workers free plan allows 10 ms of CPU a request, and inflating and hashing
+    a whole copy in one took 9 to 12 ms for a 3 MB bundle and 60 ms or more for
+    20 MB.
+
+    **Pieces.** The CLI cuts the bundle every 512 KiB (`gzip-pieces.ts`, shared by
+    the CLI and the server) and deflates each piece alone: raw deflate at level 9
+    from a fresh state, ended with a sync flush and no final block. The pieces
+    together are under 0.3% larger than `gzip -9` of the whole (0.15% for a 3 MB
+    React Native bundle, 0.29% for 20 MB). A copy has at most 40 pieces, so a
+    bundle over 20 MiB has none: the CLI prints a note and sends nothing, and the
+    routes answer 413.
+
+    **A piece.** The body is one deflated piece, at most its part's length plus
+    1/1024 and 64 bytes. The server takes it only for a bundle some release has
+    (404 otherwise). It reads the same range of the stored bundle, which
+    `createRelease` checked against its SHA-256 when it stored it. It inflates the
+    piece followed by a probe, a final stored block of 32 random bytes, each with
+    its top bit set, and requires the range and then those 32 bytes from a stream
+    that ends (400 `hash_mismatch` otherwise).
+
+    The probe is what makes a piece safe to join. The piece can only produce the
+    random bytes by leaving the decoder between two blocks on a byte boundary,
+    where the next piece starts, so that the probe is read as the block it is.
+    The top bits mean no four random bytes are a stored block's length and its
+    complement, so no other stored block can copy them unread:
+
+    *   A piece that ends the stream never reaches the probe, and the random bytes
+        are missing.
+    *   One that stops inside the lengths of a stored block, or inside a block
+        header, reads the probe's header as something else: a length that does not
+        match its complement, a length longer than the input, or codes that would
+        have to spell the random bytes.
+    *   One that stops inside a compressed block, or between two bytes, decodes the
+        probe with codes, which would have to give all 32 random bytes back. A
+        code gives few bytes back as they are (of 8-bit codes, 8 of the 128 values
+        a random byte can have), so we count this as out of reach; it is an
+        estimate, not a proof. A block end there leads to a stored block that is
+        not final, and the stream does not end.
+    *   One that stops inside the data of a stored block takes the probe's header,
+        `01 20 00 df ff`, as data, so those bytes come out before the random ones.
+        That passes in one case: the block is final, covers the whole probe, and
+        the range itself ends with the header, which ends in `0xff`. For a range
+        ending in `0xff`, the piece must therefore also inflate alone to the whole
+        range.
+
+    A reference to bytes before the piece is a decoder error, so what comes before
+    it changes nothing. Nothing here relies on how a decoder treats bytes after the
+    end of a stream, which differs between runtimes. The check runs on `node:zlib`
+    on both targets.
+
+    A checked piece is stored at
+    `gzip-pieces/<sha256>/524288/<index>-<CRC-32 of its range>` and answered with
+    `{"stored": true}`, or `{"stored": false}` when the copy is already there
+    (checked first, so publishing the same bytes again sends one piece and no
+    more). Two pieces at one key are both checked pieces of one range, so sending
+    a piece twice, out of order or from two publishes at once is harmless. A key
+    under `gzip-pieces/` is not 64 hex characters, so no route serves it.
+
+    **Join.** The body is `{"pieces": [[bytes, crc32], ...]}`, one pair for each
+    piece in order, at most 4 KiB. The server writes the 10-byte gzip header, the
+    pieces, an empty final block and the trailer, whose CRC it combines from the
+    pieces' CRCs and whose length is the signed size, and streams them into one
+    `put` of `gzip/<sha256>` with a known length, so the copy appears whole or not
+    at all. The CRC of each piece is in its key, so a request that names a wrong
+    one finds no piece: 409 `conflict`, as for a piece that is missing or has
+    another length. A copy that would not be smaller than the bundle is 413. It
+    then deletes the pieces. What is left of an upload that stopped half way is
+    written over by the next publish of the same bytes, and nothing reads it.
+
+    A wrong copy would make devices reject a good release for 24 hours, so nothing
+    is stored unchecked. A copy damaged after it was stored is not replaced by
+    publishing again: delete `gzip/<sha256>`, and devices get the bundle. None of
+    this runs on a device's request.
+
+    **Cost.** A bundle of n pieces takes n + 1 requests, n + 1 R2 writes and
+    3n + 1 R2 reads at publish: 7 requests for 3 MB. A join makes at most 46
+    calls to D1 and R2, of the 50 subrequests the free plan allows.
+
+    **CPU.** Measured in local workerd on an Apple-silicon Mac, running the
+    console's handlers over bindings held in memory, so that it is the Worker's
+    own CPU: a piece request takes about 1.3 ms, and at most 1.8 ms for the
+    pieces of the bundles measured (51 KB to 20 MB). The slowest to inflate is a
+    made-up piece that is all Huffman literals, 2.4 ms, and 4.2 ms when its range
+    ends in `0xff` and it is inflated twice. A join takes 0.35 ms for 3 MB and
+    1.9 ms for 20 MB. The free plan allows 10 ms, so for slower machines there is
+    about 5 times to spare for real bundles and 2.4 times for the made-up worst
+    piece. Under `wrangler dev` a request costs more CPU, up to 80 ms for the
+    join of 20 MB, which is the local R2 and D1: the same reads and writes with
+    no Torq code cost as much. A real Cloudflare account was not measured.
+
+    **Rejected: a Durable Object** that checks the whole copy at once.
+    Cloudflare's pages give one 30 s of CPU a request in a table, and "the same
+    limits as any Worker" in the text; it adds a resource to every deployment; and
+    it cannot be tested without deploying.
 *   `GET /v1/admin/releases?appId&platform&channel&limit&enabled` (limit default
     20, max 100), newest first. `enabled=1` keeps only enabled releases, so a
     live release behind more than 100 stopped ones can still be found; a server
@@ -1101,8 +1178,8 @@ Amended by [error-reports.md](error-reports.md): the paragraph under Cost gains 
 Amended by [update-assets.md](update-assets.md): a release that changes files costs each device 1 request for its list
 and 1 per changed file it needs.
 
-A bundle publish adds one request for its gzip copy, one more R2 object (about 40% of the bundle's size) and one
-more R2 read on each download that accepts gzip.
+A bundle publish adds one request for each 512 KiB of the bundle and one more, as many R2 writes, and one stored R2
+object (about 40% of the bundle's size). Each download that accepts gzip reads R2 once more.
 
 Per launch: 1 Worker request. Per device per new update: 1 more request for the
 bundle download.
@@ -2550,7 +2627,7 @@ See also [labels-check-reports.md](labels-check-reports.md), which adds `torq bi
     Torq 0.3, using the `framework` field; signing feedback replies; and, before
     2038, a wider statement `seq`.
 *   A gzip copy of each bundle, made at publish and served to clients that
-    accept gzip: done (the bundle route and `PUT /v1/dash/bundles/:sha256/gzip`
+    accept gzip: done (the bundle route and `/v1/dash/bundles/:sha256/gzip`
     above). Releases published before it stay uncompressed until the same bytes
     are published again.
 *   Ideas from the prior-art audit to consider later, each with the system that

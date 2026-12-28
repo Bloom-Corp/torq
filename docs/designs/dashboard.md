@@ -1010,7 +1010,7 @@ actions.
 Amended by [update-assets.md](update-assets.md): the three `/v1/dash/assets` routes and the `assets.uploaded` audit
 action.
 
-Amended by [torq.md](torq.md): `PUT /v1/dash/bundles/:sha256/gzip`, described with the device bundle route.
+Amended by [torq.md](torq.md): the two `/v1/dash/bundles/:sha256/gzip` routes, described with the device bundle route.
 
 All types live in `packages/torq-protocol/src/console.ts`.
 
@@ -1032,7 +1032,8 @@ All types live in `packages/torq-protocol/src/console.ts`.
 | `POST /v1/dash/assets/missing` | releaser | `{ sha256: string[] }`, 1 to 10,001 distinct 64-hex hashes. Returns `{ missing }`, the hashes with no `asset_objects` row, in request order. 400 `invalid_request` for more than 10,001 values, a duplicate or a malformed hash. |
 | `PUT /v1/dash/assets/:sha256` | releaser | One asset file's bytes, with a `content-length` and at most 25 MiB. R2 (or the folder adapter) checks them against `:sha256` while it stores them under that key. 201 `{ sha256, size, stored: true }`; 200 `{ sha256, size, stored: false }` when already stored, answered without reading the body. 400 `invalid_request`, 400 `hash_mismatch` (nothing is stored), 413 `payload_too_large`, 500 `internal`. |
 | `PUT /v1/dash/assets/:sha256?kind=list` | releaser | An asset list of at most 2 MiB, whose SHA-256 is `:sha256`. As above, plus 400 `invalid_request` naming the first rule the list breaks (`asset list is invalid: <rule>`), and 409 `{ error: 'conflict', message, missing }` when a shipped file is not stored. A new list writes one `assets.uploaded` audit row. |
-| `PUT /v1/dash/bundles/:sha256/gzip` | releaser | The gzip copy of a published bundle, smaller than the bundle. `{ stored: true }`, or `{ stored: false }` when a copy is already stored. 400 `hash_mismatch` when it does not inflate to the release's signed size and `:sha256` (nothing is stored), 404 when no release has the bundle, 413 when it is not smaller. |
+| `PUT /v1/dash/bundles/:sha256/gzip/:index` | releaser | One deflated 512 KiB piece of a published bundle. `{ stored: true }`, or `{ stored: false }` when the gzip copy is already stored. 400 `hash_mismatch` when it is not that piece, ready to be joined (nothing is stored), 400 `invalid_request` for an index past the bundle, 404 when no release has the bundle, 413 for a body too large or a bundle over 20 MiB. |
+| `POST /v1/dash/bundles/:sha256/gzip` | releaser | `{ pieces: [[bytes, crc32], ...] }`, one pair for each piece in order. Joins the stored pieces into the gzip copy. `{ stored: true }`, or `{ stored: false }` when a copy is already stored. 409 `conflict` when a piece it names is not stored, 400 `invalid_request` for a list of another size, 404 as above, 413 when the copy would not be smaller. |
 | `GET /v1/dash/releases/:id/source-map` | viewer | The gzip bytes, with `content-type: application/gzip`, `content-disposition: attachment`, `content-security-policy: sandbox`, `x-content-type-options: nosniff`, `cache-control: private, max-age=0` and `etag: "<sha256>"`. 404 when the release has no map or does not exist. |
 | `GET /v1/dash/releases/:id/errors` | viewer | `{ groups: ErrorGroup[], sourceMap: SourceMapInfo \| null }`, where `ErrorGroup` is `{ key: number[], top, sample: number[], reports, failed, err, firstDay, lastDay }`, most reports first. 404 for an unknown release. |
 | `DELETE /v1/dash/releases/:id/errors` | owner | `{ cleared: n }`. Deletes the release's groups and today's `eg:` counter for it, so new groups can form at once. Audit action `release.errors_cleared`. |

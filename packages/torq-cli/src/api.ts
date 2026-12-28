@@ -1,4 +1,4 @@
-import { gzipSync } from 'node:zlib'
+import { crc32 } from 'node:zlib'
 import type {
   AnnouncementResponse,
   AssetPutResponse,
@@ -79,8 +79,13 @@ import type {
   StartExperimentRequest,
   StartExperimentResponse,
 } from 'torq-protocol'
+import { GZIP_FRAME_BYTES, GZIP_MAX_BYTES, GZIP_PIECE_BYTES, deflatePiece } from 'torq-server/src/gzip-pieces'
 import { CliError, ConsoleUnreadableError, HttpError, RampsTooOldError } from './errors'
 import { RAMPS_TOO_OLD } from './health'
+import { inPool } from './pool'
+
+/** Pieces of a gzip copy uploaded at once. */
+const PIECES_AT_ONCE = 4
 
 /** The error for a non-2xx answer. A body of the server's own JSON shape gives the code and the sentence. */
 function failure(response: Response, text: string): HttpError {
@@ -163,17 +168,42 @@ export class ConsoleApi {
 
   /**
    * Uploads the gzip copy of a published bundle, which the console checks and the server then sends to devices instead.
-   * It is compressed here, once: a Worker has too little CPU to do it. A bundle that gzip does not shrink has no copy.
+   * It is compressed here, in pieces: a Worker has too little CPU to do it, or to check it in one request. Each piece
+   * goes up on its own, a few at once, and the console joins them. A bundle that gzip does not shrink has no copy.
    */
   async putBundleGzip(sha256: string, bundle: Uint8Array): Promise<void> {
-    const body = gzipSync(bundle, { level: 9 })
-    if (body.length >= bundle.length) return
-    await callServer(this.console, this.token, this.doFetch, `/v1/dash/bundles/${sha256}/gzip`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/gzip' },
-      body,
-      // A publish must not hang on a copy it can do without.
-      signal: AbortSignal.timeout(120_000),
+    if (bundle.length > GZIP_MAX_BYTES) {
+      throw new CliError(`the bundle is over ${GZIP_MAX_BYTES} bytes, the largest a compressed copy is made for`)
+    }
+    const pieces: { index: number; body: Uint8Array<ArrayBuffer>; crc: number }[] = []
+    for (let at = 0; at < bundle.length; at += GZIP_PIECE_BYTES) {
+      const part = bundle.subarray(at, at + GZIP_PIECE_BYTES)
+      pieces.push({ index: pieces.length, body: deflatePiece(part), crc: crc32(part) })
+    }
+    if (pieces.reduce((sum, piece) => sum + piece.body.length, GZIP_FRAME_BYTES) >= bundle.length) return
+
+    // A publish must not hang on a copy it can do without: a limit for each request, and one for all of them.
+    const all = AbortSignal.timeout(120_000)
+    const request = <T>(path: string, init: RequestInit): Promise<T> =>
+      callServer<T>(this.console, this.token, this.doFetch, `/v1/dash/bundles/${sha256}/gzip${path}`, {
+        ...init,
+        signal: AbortSignal.any([all, AbortSignal.timeout(30_000)]),
+      })
+    let stored = true
+    const put = async (piece: (typeof pieces)[number]): Promise<void> => {
+      const headers = { 'content-type': 'application/octet-stream' }
+      const answer = await request<{ stored: boolean }>(`/${piece.index}`, { method: 'PUT', headers, body: piece.body })
+      if (!answer.stored) stored = false
+    }
+    // The first goes alone: when a copy is already stored, it says so and nothing more is sent.
+    await put(pieces[0] as (typeof pieces)[number])
+    if (!stored) return
+    await inPool(pieces.slice(1), PIECES_AT_ONCE, put)
+    if (!stored) return
+    await request('', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pieces: pieces.map((piece) => [piece.body.length, piece.crc]) }),
     })
   }
 

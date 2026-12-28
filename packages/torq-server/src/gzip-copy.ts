@@ -1,10 +1,12 @@
-// The gzip copy of a bundle, stored beside it. The console Worker takes one at publish (`dash-bundles.ts`), `torq move`
-// checks the staged ones, and the device Worker sends them (`bundles.ts`).
+// The gzip copy of a bundle, stored beside it. The console Worker joins one at publish (`dash-bundles.ts`, from the
+// pieces of `gzip-pieces.ts`), `torq move` checks the staged ones, and the device Worker sends them (`bundles.ts`).
 import { sha256Hex } from 'torq-protocol'
 
 /** Where the gzip copies are stored. A key under it is not 64 hex characters, so the bundle route never takes it. */
 export const GZIP_PREFIX = 'gzip/'
 export const gzipKey = (sha256: string): string => `${GZIP_PREFIX}${sha256}`
+/** Where checked pieces wait to be joined. Nothing serves them, and `torq move` leaves them behind. */
+export const GZIP_PIECES_PREFIX = 'gzip-pieces/'
 
 /**
  * True when a gzip member follows an empty one: the empty trailer's eight zero bytes, then the next member's `1f 8b`.
