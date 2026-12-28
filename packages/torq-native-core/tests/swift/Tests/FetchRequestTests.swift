@@ -9,7 +9,7 @@ import XCTest
 // does to the deadline.
 
 /// A loopback HTTP server on an `NWListener`. `respond` gets each connection and the request it sent (head and body).
-private final class LocalServer {
+final class LocalServer {
   private let listener: NWListener
   private let queue = DispatchQueue(label: "torq.local-server")
   private let lock = NSLock()
@@ -78,7 +78,7 @@ private final class LocalServer {
   }
 }
 
-private func send(_ connection: NWConnection, _ text: String, body: Data = Data(), close: Bool = false) {
+func send(_ connection: NWConnection, _ text: String, body: Data = Data(), close: Bool = false) {
   connection.send(content: Data(text.utf8) + body, isComplete: close, completion: .contentProcessed { _ in })
 }
 

@@ -214,8 +214,27 @@ After the change, two new native methods do the requests. JavaScript gets back a
     beside today's `fetchObject(url)`. Its real implementation starts a timer with the request that cancels it at the
     deadline: on iOS it cancels the `URLSessionTask`, on Android it disconnects the connection. This also stops a
     server that never sends its headers. Past the deadline, `fetchLaunch` answers `timeout` and `downloadUpdate`
-    answers `network`, matching today's outcomes. Today JavaScript stops a request after 10 seconds with its own timer;
-    a native call cannot be cancelled from JavaScript, so the deadline moves into native code.
+    answers `network`. Today JavaScript stops a request after 10 seconds with its own timer;
+    a native call cannot be cancelled from JavaScript, so the deadline moves into native code. The launch request
+    keeps the 10 seconds; the bundle has its own limit (below).
+*   **The bundle's limit.** A 10-second total dropped a healthy download on a slow link and kept nothing: a 3 MB
+    bundle needs 15 s at 1.6 Mbps and 30 s at 0.8 Mbps, so every launch started again and failed again. The bundle
+    now has the limit an asset file has on iOS: 30 seconds without data and 600 seconds in all. `waitOnLaunch` keeps
+    its own cap, so no launch is held longer. A check can stay `checking`, and hold the download lock, for that long.
+    *   iOS already stops a request after 30 seconds without data (the shared session), in every SDK with
+        `downloadUpdate`.
+    *   Android used the deadline as its connect and read timeouts, so a stalled body would have held the lock until
+        the deadline. Native code now waits at most 15 seconds to connect and 30 seconds without data, whatever the
+        deadline, and `getState().config.downloadIdleLimit` says so. The launch request's 10 seconds are below both
+        caps. A download that the deadline cancels, or that ends before its `Content-Length`, is `network` (the JVM
+        reports the end of such a body as a normal one, which would read as `hash`).
+    *   On Android the launch request has a thread of its own. On the downloads' thread, a runtime reloaded during a
+        download would not send its check until the download ended.
+    *   JavaScript ships inside updates. On Android without `downloadIdleLimit` the download gets 60 seconds, which
+        fits a 3 MB bundle at 0.5 Mbps (48 seconds). A stall there ends 60 seconds after the last byte or at the
+        deadline, whichever is later: 120 seconds at the very worst.
+    *   The `fetch` path, for a binary without `downloadUpdate`, has one timer: React Native's `fetch` shows no
+        progress before the body is whole. It gets 60 seconds too, and holds no native download lock.
 *   **Older binaries.** As for `fetchAssets` today, JavaScript checks that both methods exist. If they don't, it uses
     today's `fetch` path, which stays open to the attack. The shared JavaScript and the native code ship in the same SDK
     version, so this matters only for an app that mixes versions, and 1a still protects first runs there.
@@ -781,7 +800,9 @@ PR.
 *   **Proposed Changes**:
     *   Add two optional native methods: `fetchLaunch?(url, body, deadlineMs): Promise<string>` and
         `downloadUpdate?(manifest, signature, url, frameworkId, deadlineMs): Promise<string>`. JavaScript passes
-        `LAUNCH_TIMEOUT_MS` (10,000) as the deadline, the timeout `fetchWithTimeout` uses today.
+        `LAUNCH_TIMEOUT_MS` (10,000) as the launch request's deadline. The bundle's is `DOWNLOAD_TIMEOUT_MS`
+        (600,000) on iOS and on Android with `config.downloadIdleLimit`, else `UNCAPPED_DOWNLOAD_TIMEOUT_MS` (60,000),
+        which the `fetch` download uses too.
     *   `runLaunchCheck`: when `fetchLaunch` exists, it replaces `fetchWithTimeout` for the launch request. The status
         and body it returns go through the same code as today's `{ status, ok, text }`: v2 reads the body of a 200 or
         400, v1 of any success. `timeout` and `network` are today's outcomes. `too_large` returns `failed('answer')`,
@@ -831,6 +852,8 @@ PR.
     *   a server that accepts the connection and sends nothing is stopped at the deadline with the timeout error;
     *   a server that sends headers and then stalls is stopped the same way;
     *   the body of a 400 is read.
+    *   `DownloadTests` runs `downloadUpdate` the same way: a slow steady body is staged; a silent server, a stalled
+        body, a drip up to the deadline and a connection cut near the end are `network`; a second call waits.
 
 #### 7. The native modules (Modify)
 

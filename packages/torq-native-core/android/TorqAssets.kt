@@ -26,13 +26,17 @@ import org.json.JSONObject
  */
 class TorqFetched(val status: Int, val next: () -> ByteArray?, val close: () -> Unit)
 
-/** A request for `TorqEnvironment.fetchRequest`. [deadlineMs] runs from the start of the request to the end of its body. */
+/**
+ * A request for `TorqEnvironment.fetchRequest`. [deadlineMs] runs from the start of the request to the end of its body.
+ * Connecting takes at most 15 seconds and a wait without data at most [idleMs], however long the deadline is.
+ */
 class TorqRequest(
   val url: String,
   val method: String = "GET",
   val body: ByteArray? = null,
   val contentType: String? = null,
   val deadlineMs: Int,
+  val idleMs: Int = 30_000,
 )
 
 /** The deadline of a [TorqRequest] passed. */
@@ -517,10 +521,11 @@ object TorqAssets {
    * `TorqEnvironment.fetchRequest`'s default: `HttpURLConnection` with a method and a body, the body readable for every
    * status (`errorStream` from 400), and a deadline. A scheduled task calls `disconnect()` at the deadline, whether the
    * response head has arrived or not; an error that follows is [TorqTimeoutException]. The connect and read timeouts
-   * are the deadline too: on the JVM, `disconnect()` waits for a read that is blocked, so a stalled body ends only when
-   * a read times out. A read that waits that long is already past the deadline. It sends `Accept-Encoding: gzip` itself, because a connection that was not
-   * given the header decodes only on a device, and wraps the stream in `GZIPInputStream` when the answer says
-   * `Content-Encoding: gzip`: the pieces `next` hands out are decoded, on a device and on the JVM the tests run on.
+   * matter too: on the JVM, `disconnect()` waits for a read that is blocked, so a stalled body ends only when a read
+   * times out. That is after [TorqRequest.idleMs] without data, or the deadline when it is shorter. It sends
+   * `Accept-Encoding: gzip` itself, because a connection that was not given the header decodes only on a device, and
+   * wraps the stream in `GZIPInputStream` when the answer says `Content-Encoding: gzip`: the pieces `next` hands out
+   * are decoded, on a device and on the JVM the tests run on.
    */
   fun httpRequest(request: TorqRequest): TorqFetched {
     val connection = URL(request.url).openConnection() as HttpURLConnection
@@ -543,8 +548,8 @@ object TorqAssets {
       }
     try {
       return guarded {
-        connection.connectTimeout = request.deadlineMs.coerceAtLeast(1)
-        connection.readTimeout = request.deadlineMs.coerceAtLeast(1)
+        connection.connectTimeout = request.deadlineMs.coerceIn(1, 15_000)
+        connection.readTimeout = request.deadlineMs.coerceIn(1, request.idleMs)
         connection.useCaches = false
         connection.requestMethod = request.method
         connection.setRequestProperty("Accept-Encoding", "gzip")
@@ -559,13 +564,23 @@ object TorqAssets {
         val gzip = connection.getHeaderField("Content-Encoding")?.trim()?.equals("gzip", ignoreCase = true) == true
         if (stream != null && gzip) stream = java.util.zip.GZIPInputStream(stream)
         val body = stream
+        // The JVM ends a cut or cancelled body like a whole one, which a download would take for wrong bytes (`hash`).
+        val length = if (request.method == "GET" && !gzip) connection.contentLengthLong else -1L
+        var received = 0L
         val buffer = ByteArray(64 * 1024)
         TorqFetched(
           status,
           next = {
             guarded {
               val read = body?.read(buffer) ?: -1
-              if (read < 0) null else buffer.copyOf(read)
+              if (read >= 0) {
+                received += read
+                buffer.copyOf(read)
+              } else {
+                if (request.method == "GET" && timedOut.get()) throw TorqTimeoutException()
+                if (received < length) throw IOException("The body ended early")
+                null
+              }
             }
           },
           close = {

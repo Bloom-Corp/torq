@@ -663,6 +663,8 @@ class TorqStore(internal val env: TorqEnvironment) {
         JSONObject().put("server", config.server).put("appId", config.appId).put("channel", config.channel)
           .put("platform", config.platform).put("binaryVersion", config.binaryVersion)
           .put("signedAnswers", config.signedAnswers).put("statementSeq", statementSeq)
+          // This binary stops a silent download on its own, so JavaScript may give the bundle a long deadline.
+          .put("downloadIdleLimit", true)
           .apply { embeddedVersion?.let { put("bytecodeVersion", it) } },
       )
       .toString()
