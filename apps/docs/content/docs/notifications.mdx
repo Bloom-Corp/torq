@@ -454,7 +454,7 @@ await Torq.notifications.setDeviceToken(token) // an APNs token on iOS, the FCM 
 await Torq.notifications.opened(response)
 ```
 
-Torq waits up to 5 seconds for `setDeviceToken` before it registers the install, so a registration never replaces the token the server already holds with none. Call it as early as you can; an app that only reads the inbox waits those 5 seconds once per launch.
+Torq waits up to 5 seconds for `setDeviceToken` before it registers the install, so a registration never replaces the token the server already holds with none. Call it as early as you can. Only an install that the server has not given a secret yet waits for that: until its first registration is answered, `identify` and reads of the inbox or preferences wait too, so an app that never hands over a token waits those 5 seconds on its first launch. After that those calls go out at once, and the launch's registration follows when the token is known.
 
 The option must match the build. If it does not, Torq reports `push_conflict` in the update statistics (it counts under `other`) and nothing else changes. Torq checks once the app has called `configure` or any other `Torq.notifications` call or inbox hook, so an app that never uses notifications is never reported. Firebase gives each message to one messaging service: an app with its own keeps it and forwards to `TorqNotifications.handle(message)` and `TorqNotifications.newToken(token)` instead of adding Torq's.
 

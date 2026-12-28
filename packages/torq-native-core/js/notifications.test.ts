@@ -469,7 +469,10 @@ describe('registration', () => {
     const native = new FakeNative()
     native.installSecret = 'stale'
     const { server, notifications } = setup({ native })
-    server.reply('POST /v1/notify/installs', { status: 401, body: { error: 'install_secret', message: 'no' } })
+    const refused = { status: 401, body: { error: 'install_secret', message: 'no' } }
+    server.reply('POST /v1/notify/installs', refused)
+    // The server checks the secret on every device route, so it refuses the read as well.
+    server.reply('GET /v1/notify/preferences', refused)
     await expect(notifications.preferences()).rejects.toMatchObject({ code: 'install_secret' })
     expect(native.calls.filter((c) => c === 'resetInstallId')).toHaveLength(1)
     expect(server.count('POST /v1/notify/installs')).toBe(2)
@@ -1216,6 +1219,203 @@ describe('review fixes', () => {
       server.reply('GET /v1/notify/inbox', page([]))
       subscribe(notifications.inbox('unread'))
       expect(native.events).toHaveLength(1)
+    })
+  })
+
+  describe('an install with a secret does not wait for its registration', () => {
+    const REGISTER = 'POST /v1/notify/installs'
+    const LIST = 'GET /v1/notify/inbox'
+    const PREFS = 'GET /v1/notify/preferences'
+    const IDENTIFY = 'POST /v1/notify/identify'
+    const returning = () => {
+      const native = new FakeNative()
+      native.installSecret = 'kept'
+      return native
+    }
+    const answering = (server = new FakeServer()) => {
+      server.reply(LIST, page([item('a')]))
+      server.reply(PREFS, { body: { preferences: { a: 1 } } })
+      return server
+    }
+    /** Lets `down` answer a request first: throw to drop it, or answer for the server. */
+    const intercept = (server: FakeServer, down: (request: Recorded) => Reply | undefined) => {
+      const answer = server.fetch
+      server.fetch = async (url, init) => {
+        const answered = answer(url, init)
+        const request = server.requests.at(-1)!
+        const response = await answered
+        const reply = down(request)
+        if (reply === undefined) return response
+        const status = reply.status ?? 200
+        return { ...response, ok: status < 400, status, text: async () => JSON.stringify(reply.body ?? {}) }
+      }
+      return server
+    }
+    const registered = (server: FakeServer) => server.requests.filter((r) => r.path === '/v1/notify/installs')
+
+    test('an app that never hands over a token reads and signs in at once, and registers once later', async () => {
+      const { server, timers, notifications } = setup({
+        native: returning(),
+        server: answering(),
+        mode: 'external',
+        sockets: false,
+      })
+      const signedIn = notifications.identify('u1', jwt)
+      const store = notifications.inbox('all')
+      subscribe(store)
+      expect(await notifications.preferences()).toEqual({ a: 1 })
+      await signedIn
+      await flush()
+      expect(store.getSnapshot()).toMatchObject({ loading: false, error: null })
+      expect(server.count(IDENTIFY)).toBe(1)
+      expect(server.count(REGISTER)).toBe(0)
+      await timers.advance(EXTERNAL_TOKEN_WAIT_MS)
+      expect(server.count(REGISTER)).toBe(1)
+      expect(registered(server)[0]!.body.deviceToken).toBeUndefined()
+    })
+
+    test('a late token holds no other call, and no registration goes out without it', async () => {
+      const native = returning()
+      native.pushOptIn = true
+      let answer!: (json: string) => void
+      native.registerForPush = () => new Promise((resolve) => (answer = resolve))
+      const { server, notifications } = setup({ native, server: answering(), sockets: false })
+      notifications.start()
+      expect(await notifications.preferences()).toEqual({ a: 1 })
+      await notifications.identify('u1', jwt)
+      await notifications.signOut()
+      expect(server.count('DELETE /v1/notify/identify')).toBe(1)
+      expect(server.count(REGISTER)).toBe(0)
+      answer(JSON.stringify({ provider: 'apns', kind: 'token', token: 'ab01', apnsEnvironment: 'production' }))
+      await flush()
+      expect(registered(server).map((r) => r.body.deviceToken)).toEqual(['ab01'])
+    })
+
+    test('a registration the network never answers holds no read, and a later call sends it again', async () => {
+      const { server, timers, notifications } = setup({ native: returning(), server: answering(), sockets: false })
+      const release = server.hold(REGISTER)
+      const store = notifications.inbox('all')
+      subscribe(store)
+      expect(await notifications.preferences()).toEqual({ a: 1 })
+      await flush()
+      expect(store.getSnapshot()).toMatchObject({ loading: false, error: null })
+      // The hook's registration and the preferences' one take turns, and each gives up on its own.
+      expect(server.count(REGISTER)).toBe(1)
+      await timers.advance(REQUEST_TIMEOUT_MS * 2)
+      expect(server.count(REGISTER)).toBe(2)
+      release()
+      await notifications.preferences()
+      await flush()
+      expect(server.count(REGISTER)).toBe(3)
+    })
+
+    test('a read whose connection drops fails as network, resets nothing and works when asked again', async () => {
+      let drop = true
+      const server = intercept(answering(), (request) => {
+        if (request.path === '/v1/notify/inbox' && drop) throw new Error('connection reset')
+        return undefined
+      })
+      const { native, notifications } = setup({ native: returning(), server, sockets: false })
+      const store = notifications.inbox('all')
+      subscribe(store)
+      await flush()
+      expect(store.getSnapshot()).toMatchObject({ loading: false, error: 'network' })
+      drop = false
+      await store.refresh()
+      expect(store.getSnapshot()).toMatchObject({ error: null })
+      expect(native.calls).not.toContain('resetInstallId')
+      expect(server.count(REGISTER)).toBe(1)
+    })
+
+    test('offline then online: the calls fail as network, then succeed with the same install', async () => {
+      let offline = true
+      const server = intercept(answering(), () => {
+        if (offline) throw new Error('offline')
+        return undefined
+      })
+      const { native, notifications } = setup({ native: returning(), server, sockets: false })
+      await expect(notifications.preferences()).rejects.toMatchObject({ code: 'network' })
+      await expect(notifications.identify('u1', jwt)).rejects.toMatchObject({ code: 'network' })
+      offline = false
+      await notifications.identify('u1', jwt)
+      expect(await notifications.preferences()).toEqual({ a: 1 })
+      expect(native.calls).not.toContain('resetInstallId')
+      expect(registered(server).at(-1)!.body.installId).toBe(INSTALL)
+    })
+
+    /** As the server does after an install was erased: every route refuses the old secret. */
+    const erased = () =>
+      intercept(answering(), (request) =>
+        request.headers['x-torq-install-secret'] === 'kept'
+          ? { status: 401, body: { error: 'install_secret', message: 'no' } }
+          : undefined,
+      )
+
+    for (const mode of ['external', 'torq'] as const) {
+      test(`a lost secret is reset once and identify succeeds (${mode} mode)`, async () => {
+        const server = erased()
+        const { native, timers, notifications } = setup({ native: returning(), server, mode, sockets: false })
+        server.reply(REGISTER, { body: { installSecret: 'secret-2' } })
+        const signedIn = notifications.identify('u1', jwt)
+        const store = notifications.inbox('all')
+        subscribe(store)
+        const preferences = notifications.preferences()
+        await flush()
+        // In external mode the token is not known yet, so the new install id waits before it registers.
+        if (mode === 'external') expect(server.count(REGISTER)).toBe(0)
+        await timers.advance(EXTERNAL_TOKEN_WAIT_MS)
+        await signedIn
+        await preferences
+        await flush()
+        expect(native.calls.filter((c) => c === 'resetInstallId')).toHaveLength(1)
+        expect(new Set(registered(server).map((r) => r.body.installId))).toContain(NEW_INSTALL)
+        expect(server.requests.filter((r) => r.path === '/v1/notify/identify').at(-1)!.body.installId).toBe(NEW_INSTALL)
+        expect(store.getSnapshot()).toMatchObject({ error: null })
+      })
+    }
+
+    test('a call retried before the new install id has its secret does not make a third', async () => {
+      const PUT = 'PUT /v1/notify/preferences'
+      let lost = false
+      const server = intercept(answering(), (request) => {
+        const secret = request.headers['x-torq-install-secret']
+        if (request.path === '/v1/notify/installs') return undefined
+        // The write the server already has is the one that expires its user token.
+        const stale = lost && secret === 'kept' && request.method !== 'PUT'
+        return secret === undefined || stale ? { status: 401, body: { error: 'install_secret' } } : undefined
+      })
+      server.reply(PUT, { status: 401, body: { error: 'user_token_expired' } }, { body: { preferences: { a: 2 } } })
+      const { native, notifications } = setup({ native: returning(), server, sockets: false })
+      server.reply(REGISTER, { body: {} }, { body: { installSecret: 'secret-2' } })
+      await notifications.identify('u1', jwt)
+      const answerPut = server.hold(PUT)
+      const written = notifications.setPreferences({ a: 2 })
+      await flush()
+      lost = true
+      const answerRegister = server.hold(REGISTER)
+      const read = notifications.preferences()
+      await flush()
+      // The held write expires its user token and retries under the new id, which has no secret yet.
+      answerPut()
+      await flush()
+      answerRegister()
+      expect(await written).toEqual({ a: 2 })
+      expect(await read).toEqual({ a: 1 })
+      expect(native.calls.filter((c) => c === 'resetInstallId')).toHaveLength(1)
+    })
+
+    test('a connection that drops while a lost secret is recovered makes no second install id', async () => {
+      let drop = true
+      const server = erased()
+      intercept(server, (request) => {
+        if (request.body?.installId === NEW_INSTALL && drop) throw new Error('connection reset')
+        return undefined
+      })
+      const { native, notifications } = setup({ native: returning(), server, sockets: false })
+      await Promise.allSettled([notifications.preferences(), notifications.preferences()])
+      drop = false
+      expect(await notifications.preferences()).toEqual({ a: 1 })
+      expect(native.calls.filter((c) => c === 'resetInstallId')).toHaveLength(1)
     })
   })
 
