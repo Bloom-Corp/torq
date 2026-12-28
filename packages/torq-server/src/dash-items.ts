@@ -123,18 +123,30 @@ export async function listItems({ env, url }: DashContext): Promise<Response> {
       binds.push(value)
     }
   }
+  // Inside one app, number order is id order. Every insert takes its id (AUTOINCREMENT) and its number (above all the
+  // app's items) in one statement, and neither changes later. So with no state filter, UNIQUE (app_id, number) is
+  // already newest first and a page stops at its limit. Ordering by id would read and sort all the app's items.
+  const appId = url.searchParams.get('appId')
+  const byNumber = appId !== null && state === null
   if (before !== null) {
     where.push('i.id < ?')
     binds.push(before)
+    if (byNumber) {
+      // Starts the index walk at the cursor. A cursor that names no item of this app (it was erased, say) gives no
+      // number: the walk starts at the newest, and `i.id < ?` still picks the page.
+      where.push('i.number <= IFNULL((SELECT number FROM items WHERE id = ? AND app_id = ?), 9007199254740991)')
+      binds.push(before, appId)
+    }
   }
+  const order = byNumber ? 'i.number' : 'i.id'
   const filter = where.length === 0 ? '' : `WHERE ${where.join(' AND ')}`
   // Two reads in one batch: the page of items, and the tags of those same items. The second repeats the first's page in
   // a subquery, so the cost is one more statement however many rows there are.
   const [found, tagged] = await env.DB.batch<ItemDbRow | { item_id: number; tag: string }>([
-    env.DB.prepare(`${ITEM_SELECT} ${filter} ORDER BY i.id DESC LIMIT ?`).bind(...binds, limit),
+    env.DB.prepare(`${ITEM_SELECT} ${filter} ORDER BY ${order} DESC LIMIT ?`).bind(...binds, limit),
     env.DB.prepare(
       `SELECT t.item_id, t.tag FROM item_tags t
-       WHERE t.item_id IN (SELECT i.id FROM items i ${filter} ORDER BY i.id DESC LIMIT ?) ORDER BY t.tag`,
+       WHERE t.item_id IN (SELECT i.id FROM items i ${filter} ORDER BY ${order} DESC LIMIT ?) ORDER BY t.tag`,
     ).bind(...binds, limit),
   ])
   const tags = new Map<number, string[]>()
