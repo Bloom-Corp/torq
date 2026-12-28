@@ -1174,6 +1174,7 @@ the install id or updates to another device.
 torq/state.json            written as a temp file, then renamed
 torq/updates/<id>/main.hbc written as a temp file, then renamed; never changed
                            after that
+torq/.old-<uuid>/          a replaced binary's updates/ or assets/, being deleted
 ```
 
 Update-assets.md adds an asset store and a placement record per update folder:
@@ -1256,7 +1257,8 @@ Amended by [react-native.md](react-native.md): `beginLaunch(counted:)` for a Rea
 Amended by [update-assets.md](update-assets.md): a new binary also deletes `assets/`, and `beginLaunch` deletes
 temporary downloads.
 
-1.  If `binaryKey` differs from the running binary: delete `updates/` and `assets/`, set
+1.  If `binaryKey` differs from the running binary: delete `updates/` and `assets/`. Each is renamed to
+    `.old-<uuid>`, or deleted at once if the rename fails. Step 7 deletes the renamed folders. Then set
     `current`, `previous`, `pending`, `binaryFrameworkId` to null and `failed`
     and `rejected` to empty, `installReport` to none (it describes an update of the old binary), store the new key.
     Keep `installId`, `events`, `lastActiveDay`, `statementSeq`, `announcements`,
@@ -1280,8 +1282,11 @@ temporary downloads.
 6.  If `current` is unconfirmed: `attempts += 1`.
 7.  Set the in-memory `loaded` to `current.id` or null and `launchRan` to true,
     save, and return the file to load: `updates/<current.id>/main.hbc`, or the
-    embedded bundle.
-8.  If that save failed and `current` is unconfirmed, its attempt (or its promotion) is not on disk, so the next
+    embedded bundle. After a save, delete every `.old-*` folder in the background,
+    including ones an earlier process left. If the save fails and there are `.old-*`
+    folders, delete them at once and save again: a full disk may have no room until
+    they are gone.
+8.  If the save still failed and `current` is unconfirmed, its attempt (or its promotion) is not on disk, so the next
     start would load it again whatever it did. Do not run it in this process: set `current` to `previous` (confirmed,
     `attempts = 0`) when its file exists, else to null, `previous` to null, `loaded` to match, and return that file.
     Mark nothing failed and queue no event, since nothing was recorded. The update is dropped in memory; any later
