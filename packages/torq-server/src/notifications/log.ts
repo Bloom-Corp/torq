@@ -87,12 +87,16 @@ export function listMessages(db: Database, appId: string, filter: LogFilter): No
   if (filter.cursor !== null) {
     const at = filter.cursor.indexOf('~')
     const createdAt = filter.cursor.slice(0, at)
-    where.push('(created_at < ? OR (created_at = ? AND id < ?))')
+    // The first condition is what the index seeks to; the pair is the page boundary.
+    where.push('created_at <= ? AND (created_at, id) < (?, ?)')
     binds.push(createdAt, createdAt, filter.cursor.slice(at + 1))
   }
+  // One recipient's messages are few: read them alone and sort them, not every message in date order.
+  const index = filter.recipient === null ? '' : ' INDEXED BY notify_messages_recipient'
   const rows = db
     .query(
-      `SELECT ${COLUMNS} FROM notify_messages WHERE ${where.join(' AND ')} ORDER BY created_at DESC, id DESC LIMIT ${LOG_PAGE + 1}`,
+      `SELECT ${COLUMNS} FROM notify_messages${index} WHERE ${where.join(' AND ')}
+       ORDER BY created_at DESC, id DESC LIMIT ${LOG_PAGE + 1}`,
     )
     .all(...binds) as MessageRow[]
   const page = rows.slice(0, LOG_PAGE)
@@ -126,8 +130,12 @@ export function readRun(db: Database, appId: string, id: string): NotifyRunRespo
     updated_at: string
   } | null
   if (!run) return null
+  // Without the pin SQLite reads every message of the app in date order to find the run's.
   const messages = db
-    .query(`SELECT ${COLUMNS} FROM notify_messages WHERE run_id = ? AND app_id = ? ORDER BY created_at, id`)
+    .query(
+      `SELECT ${COLUMNS} FROM notify_messages INDEXED BY notify_messages_run
+       WHERE run_id = ? AND app_id = ? ORDER BY created_at, id`,
+    )
     .all(id, appId) as MessageRow[]
   return {
     run: {

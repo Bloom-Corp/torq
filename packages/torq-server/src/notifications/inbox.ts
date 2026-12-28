@@ -166,10 +166,11 @@ export function listInbox(
   recipient: string,
   query: InboxQuery,
 ): { items: NotifyInboxItem[]; unread: number; unseen: number; next: string | null } {
+  // Pinned: SQLite would otherwise read every message of the app in date order to find the recipient's.
   const rows = db
     .query(
       `SELECT id, workflow_key, title, body, url, data, seen_at, read_at, archived_at, interacted_at, created_at
-       FROM notify_messages
+       FROM notify_messages INDEXED BY notify_messages_recipient
        WHERE ${IN_INBOX} AND ${FILTERS[query.status]}
          AND (?3 IS NULL OR created_at < ?3 OR (created_at = ?3 AND id < ?4))
        ORDER BY created_at DESC, id DESC LIMIT ?5`,

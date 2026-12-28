@@ -1465,3 +1465,26 @@ describe('0024_launch_budgets over existing builds and counts', () => {
     await db.prepare("DELETE FROM settings WHERE key = 'launch_new_binaries'").run()
   })
 })
+
+describe('0026_notify_indexes over the earlier migrations', () => {
+  const indexes = async (table: string) =>
+    (
+      await db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ?")
+        .bind(table)
+        .all<{ name: string }>()
+    ).results.map((r) => r.name)
+
+  // The earlier cases applied everything, so this one checks what the full set leaves and a second apply.
+  it('adds the two indexes, keeps the old ones, and applies again with no effect', async () => {
+    await migrateBefore()
+    expect(await indexes('notify_installs')).toEqual(
+      expect.arrayContaining(['notify_installs_app', 'notify_installs_user', 'notify_installs_release']),
+    )
+    expect(await indexes('notify_messages')).toEqual(
+      expect.arrayContaining(['notify_messages_log', 'notify_messages_recipient', 'notify_messages_run']),
+    )
+    await migrateBefore()
+    expect(await indexes('notify_messages')).toContain('notify_messages_log')
+  })
+})
