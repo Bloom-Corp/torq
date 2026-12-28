@@ -1,8 +1,9 @@
 // A local HTTP/2 server that answers like APNs, with scripted answers. It uses the fixture certificate, which the
-// server under test trusts as `ca`. It starts with one stream allowed and raises that to 100 after its first answer, as
-// APNs does after a request with a valid token succeeds, and it records the most streams it ever saw open at once.
+// server under test trusts as `ca`. Each session starts with one stream allowed and is raised to 100 after its first
+// answer, as APNs does after a request with a valid token succeeds. It records the most streams one session had open.
 import { readFileSync } from 'node:fs'
 import http2 from 'node:http2'
+import type { Socket } from 'node:net'
 
 const dir = new URL('./fixtures/', import.meta.url)
 const cert = readFileSync(new URL('cert.pem', dir), 'utf8')
@@ -16,6 +17,12 @@ export interface FakeApnsAnswer {
   apnsId?: string
   /** Sends GOAWAY and closes the session instead of answering. */
   goaway?: boolean
+  /** Sends GOAWAY, then still answers this request and the others open on the session, as a graceful shutdown does. */
+  graceful?: boolean
+  /** Resets every connection instead of answering. */
+  reset?: boolean
+  /** Stops listening and resets every connection: nothing is there any more. */
+  down?: boolean
   /** Waits this long before answering. */
   delayMs?: number
 }
@@ -28,8 +35,10 @@ export interface FakeApnsRequest {
   /** The `authorization` bearer's JWT. */
   jwt: string
   json: Record<string, unknown> | null
-  /** The streams open when this one started, itself included. */
+  /** The streams open on its session when this one started, itself included. */
   openAtStart: number
+  /** The connection it came on, counted from 1. */
+  session: number
 }
 
 export interface FakeApns {
@@ -37,13 +46,11 @@ export interface FakeApns {
   requests: FakeApnsRequest[]
   /** Queues answers, used one per request; after that the default answers 200. */
   script(...answers: FakeApnsAnswer[]): void
-  /** Streams open now, and the most at once. */
+  /** Streams open now, and the most one session had at once. */
   readonly open: number
   readonly peak: number
   /** Sessions the server has accepted, one per connection. */
   readonly sessions: number
-  /** The limit the server advertises now. */
-  readonly limit: number
   /** Requests that began while more streams were open than the limit allowed. */
   readonly violations: number
   close(): Promise<void>
@@ -54,28 +61,37 @@ export async function createFakeApns(options: { firstLimit?: number; laterLimit?
   const laterLimit = options.laterLimit ?? 100
   const scripted: FakeApnsAnswer[] = []
   const requests: FakeApnsRequest[] = []
-  const sockets = new Set<http2.ServerHttp2Session>()
+  const sessionsOpen = new Map<http2.Http2Session, { number: number; open: number; limit: number }>()
+  const sockets = new Set<Socket>()
   let open = 0
   let peak = 0
-  let limit = firstLimit
   let violations = 0
   let sessions = 0
   let answered = 0
   const server = http2.createSecureServer({ cert, key, settings: { maxConcurrentStreams: firstLimit } })
+  server.on('secureConnection', (socket) => {
+    sockets.add(socket)
+    socket.on('close', () => sockets.delete(socket))
+    socket.on('error', () => {})
+  })
   server.on('session', (session) => {
-    sessions++
-    sockets.add(session)
-    session.on('close', () => sockets.delete(session))
+    sessionsOpen.set(session, { number: ++sessions, open: 0, limit: firstLimit })
     session.on('error', () => {})
   })
+  const resetAll = () => {
+    for (const socket of sockets) socket.destroy()
+  }
   server.on('stream', (stream: http2.ServerHttp2Stream, headers) => {
+    const on = sessionsOpen.get(stream.session as http2.Http2Session) as { number: number; open: number; limit: number }
     open++
-    peak = Math.max(peak, open)
-    if (open > limit) violations++
+    on.open++
+    peak = Math.max(peak, on.open)
+    if (on.open > on.limit) violations++
     const chunks: Buffer[] = []
     stream.on('data', (chunk: Buffer) => chunks.push(chunk))
     stream.on('close', () => {
       open--
+      on.open--
     })
     stream.on('error', () => {})
     stream.on('end', () => {
@@ -93,9 +109,11 @@ export async function createFakeApns(options: { firstLimit?: number; laterLimit?
         body: text,
         jwt: authorization.replace(/^bearer /i, ''),
         json,
-        openAtStart: open,
+        openAtStart: on.open,
+        session: on.number,
       })
       const answer = scripted.shift() ?? {}
+      if (answer.graceful) stream.session?.close()
       const respond = () => {
         if (stream.destroyed || stream.closed) return
         if (answer.goaway) {
@@ -103,6 +121,8 @@ export async function createFakeApns(options: { firstLimit?: number; laterLimit?
           stream.session?.destroy()
           return
         }
+        if (answer.down) server.close()
+        if (answer.down || answer.reset) return resetAll()
         const status = answer.status ?? 200
         stream.respond({
           ':status': status,
@@ -118,8 +138,8 @@ export async function createFakeApns(options: { firstLimit?: number; laterLimit?
               }),
         )
         // APNs lets a provider open more streams after its first request with a valid token succeeded.
-        if (status === 200 && limit === firstLimit && laterLimit !== firstLimit) {
-          limit = laterLimit
+        if (status === 200 && on.limit === firstLimit && laterLimit !== firstLimit && !answer.graceful) {
+          on.limit = laterLimit
           stream.session?.settings({ maxConcurrentStreams: laterLimit })
         }
       }
@@ -142,15 +162,12 @@ export async function createFakeApns(options: { firstLimit?: number; laterLimit?
     get sessions() {
       return sessions
     },
-    get limit() {
-      return limit
-    },
     get violations() {
       return violations
     },
     close: () =>
       new Promise<void>((resolve) => {
-        for (const session of sockets) session.destroy()
+        for (const session of sessionsOpen.keys()) session.destroy()
         server.close(() => resolve())
       }),
   }
