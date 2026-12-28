@@ -6,6 +6,7 @@ import java.nio.file.Files
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** What JavaScript reads for the launch request's `bytecodeVersion` (reported-bytecode.md). */
@@ -43,6 +44,11 @@ class StateJsonTests {
   @Test
   fun theConfigLeavesItOutWithNoEmbeddedBundle() = withDirectory { directory ->
     assertFalse(config(makeStore(directory) { null }).has("bytecodeVersion"))
+  }
+
+  @Test
+  fun theConfigSaysThatASilentDownloadIsStopped() = withDirectory { directory ->
+    assertTrue(config(makeStore(directory) { 99 }).getBoolean("downloadIdleLimit"))
   }
 
   @Test

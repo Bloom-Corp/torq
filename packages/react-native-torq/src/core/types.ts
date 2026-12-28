@@ -100,6 +100,11 @@ export interface TorqConfig {
    * older SDK and on a Debug build, which embeds no Hermes bundle.
    */
   bytecodeVersion?: number
+  /**
+   * Android: native code stops a connection that sends nothing, whatever the deadline of `downloadUpdate`. Absent on a
+   * binary built with an older SDK, and on iOS, where every binary does.
+   */
+  downloadIdleLimit?: boolean
 }
 
 interface BundleRef {

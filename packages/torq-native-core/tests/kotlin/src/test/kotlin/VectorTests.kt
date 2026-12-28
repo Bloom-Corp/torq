@@ -431,7 +431,9 @@ class VectorTests {
       "stateJsonHas" -> return if (JSONObject(store.stateJson()).has(step.getString("key"))) "yes" else "no"
       "verifyLaunchAnswer" ->
         return store.verifyLaunchAnswer(step.getString("requestBody"), step.getInt("status"), step.getString("responseBody"))
-      "stateConfig" -> return JSONObject(store.stateJson()).getJSONObject("config").toString()
+      // `downloadIdleLimit` is Android's alone (StateJsonTests), so the shared cases leave it out.
+      "stateConfig" ->
+        return JSONObject(store.stateJson()).getJSONObject("config").apply { remove("downloadIdleLimit") }.toString()
       "stageUpdate" ->
         return store.stageUpdate(
           step.getString("manifest"), step.getString("signature"), Base64.getDecoder().decode(step.getString("bundleBase64")),
