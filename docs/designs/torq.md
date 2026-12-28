@@ -460,8 +460,10 @@ Amended by [react-native.md](react-native.md): the React Native branch of the pi
 6.  Scan the app code for required classes
     (`/getHybridClass\(\s*["']([^"']+)["']\s*\)/g`) and asset names
     (`/nitro_(?:image|webp|font)_[0-9a-f]{64}/g`).
-7.  Prepend `globalThis.__torqUpdateId="<id>";\n` to the app code, so the device
-    can check which bundle ran.
+7.  Prepend `globalThis.__torqUpdateId="\u0001<id>\u0002".slice(1,-1);\n` to the
+    app code, so the device can check which bundle ran. The value is the id; the
+    two marks keep it apart from other strings, which keeps patches small
+    ([patch-updates.md](patch-updates.md), section 2).
 8.  Compile with `<hermesDir>`'s `hermescPath` and NitroUI's flags: `-O -g0
     -Xes6-block-scoping -Xasync-generators -emit-binary -out main.hbc main.js`.
     These flags mirror `nitro-ui-bundler`'s private `compilerFlags`; the

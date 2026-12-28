@@ -6,7 +6,7 @@ import { hermesVersion, sha256Hex, type Platform } from 'torq-protocol'
 import { fingerprint, type Source } from 'torq-rn-fingerprint'
 import type { BundleSettings, TorqConfig } from '../../config'
 import { CliError } from '../../errors'
-import { lineCount, wholeLines } from '../build'
+import { bannerLine, lineCount, wholeLines } from '../build'
 import { compileBytecode, findRnHermesc, hermescBytecodeVersion } from '../hermes'
 import { composeMap, MapError, type IndexMap, type RawMap } from '../maps'
 import { findPackageDir } from '../resolve'
@@ -304,7 +304,7 @@ export async function buildRnBundle(
     const bundle = await deps.bundle(command)
     const hasClient = bundle.code.includes('__torqClient')
     if (!hasClient && input.requireClient !== false) throw new CliError(NO_CLIENT)
-    const header = input.store === true ? '' : `globalThis.__torqUpdateId="${releaseId}";\n${wholeLines(input.prelude)}`
+    const header = input.store === true ? '' : `${bannerLine(releaseId)}${wholeLines(input.prelude)}`
     const { bytecode, map } = await deps.compile(identity.hermesc, `${header}${bundle.code}`, {
       sourceMap: sourceMap && input.store !== true,
       flags: input.store === true ? rnHermescFlags(platform, settings) : rnPublishFlags(platform, settings),

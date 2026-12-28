@@ -27,6 +27,11 @@ export async function keyIdOfPrivatePem(privatePem: string): Promise<string> {
   }
 }
 
+/** The public key (SPKI DER as base64) of a private key that `keyIdOfPrivatePem` accepts. */
+export function publicSpkiOfPrivatePem(privatePem: string): string {
+  return createPublicKey(createPrivateKey(privatePem)).export({ type: 'spki', format: 'der' }).toString('base64')
+}
+
 // ---- Server keys (protocol-v2.md, "CLI") --------------------------------------------------------------------------
 
 const SERVER_KEY_FILE = '.torq/server-key.pub'

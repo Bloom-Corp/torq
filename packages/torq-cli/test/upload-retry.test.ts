@@ -64,3 +64,14 @@ test('a server in moving mode is tried once: its 503 lasts until cut-over', asyn
   await expect(retryUpload(moving, { retryOn: () => true })).rejects.toThrow('moving to Docker')
   expect(calls).toBe(1)
 })
+
+test('an aborted signal ends the wait for the next try', async () => {
+  UPLOAD_WAIT.delaysMs = [30_000]
+  let calls = 0
+  const failing = async () => {
+    calls++
+    throw http(500)
+  }
+  await expect(retryUpload(failing, { signal: AbortSignal.timeout(50) })).rejects.toThrow('answered 500')
+  expect(calls).toBe(1)
+})

@@ -32,6 +32,7 @@
     "dist/workflow.schema.json",
     "dist/split-child.js",
     "dist/pin-child.js",
+    "dist/patch-child.js",
     "dist/server",
     "dist/ExpoConfigLoader.js",
     "dist/scrcpy-server-v5.1",

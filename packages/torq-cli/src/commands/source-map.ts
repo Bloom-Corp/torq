@@ -6,8 +6,8 @@ import type { ParsedCommand } from '../args'
 import { MAX_MAP_BYTES } from '../bundle/maps'
 import type { Context } from '../context'
 import { CliError, HttpError } from '../errors'
+import { sizeText } from '../printable'
 import { isMissingRoute, readMapFile, releaseBundleSha, resolveTarget } from './symbolicate'
-import { sizeText } from './publish'
 
 /** Runs `torq source-map <subcommand>`; `upload` is the only one. */
 export async function runSourceMap(ctx: Context, parsed: ParsedCommand): Promise<void> {

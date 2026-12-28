@@ -67,6 +67,7 @@ describe('parseCommand', () => {
       sourceMap: 'paths',
       requireSourceMap: false,
       noAssets: false,
+      noPatches: false,
       force: true,
       dryRun: true,
       check: false,

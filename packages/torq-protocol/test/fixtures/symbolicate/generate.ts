@@ -82,7 +82,10 @@ try {
   // The stub is the framework: it runs each module factory, answers every other import with a proxy, and sets the flag
   // that makes the app call `checkout([])`. It is on line 1 with the banner, so it moves no line of the app.
   const stub = `globalThis.__spikeCrash=true;var P=new Proxy(function(){},{get:function(t,k){return k==="__esModule"?false:(typeof k==="symbol"?undefined:P)},apply:function(){return P},construct:function(){return P}});globalThis.__nitroUIFramework={id:"${frameworkId}",start:function(f,e){var c={};function r(n){if(c[n])return c[n].exports;var fac=f[n];if(fac===undefined)return n.indexOf("rolldown-runtime")>=0?{__esmMin:function(fn,res){return function(){if(fn){res=fn(fn=0)}return res}},__commonJSMin:function(cb,mod){return function(){if(!mod){mod={exports:{}};cb(mod.exports,mod,mod.exports)}return mod.exports}}}:P;var m={exports:{}};c[n]=m;fac(r,m,m.exports);return m.exports}return r(e)}};`
-  await writeFile(join(work, 'main.js'), `${stub}globalThis.__torqUpdateId="${RELEASE_ID}";\n${app}`)
+  await writeFile(
+    join(work, 'main.js'),
+    `${stub}globalThis.__torqUpdateId="\\u0001${RELEASE_ID}\\u0002".slice(1,-1);\n${app}`,
+  )
   await must(
     [join(bin, 'hermesc'), '-O', '-g0', '-emit-binary', '-output-source-map', '-out', 'main.hbc', 'main.js'],
     work,

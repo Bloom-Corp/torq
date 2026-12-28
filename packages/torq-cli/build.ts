@@ -15,7 +15,7 @@ await rm('dist/server', { recursive: true, force: true })
 
 // bin.js carries torq-protocol and the React Native fingerprint, with `@expo/fingerprint` bundled, so the published CLI
 // has no runtime dependencies. The library runs its config loader as `node ExpoConfigLoader.js` beside bin.js, which is
-// built below. split-child.js and pin-child.js run in separate `bun` processes.
+// built below. split-child.js, pin-child.js and patch-child.js run in separate `bun` processes.
 const result = await Bun.build({
   entrypoints: ['src/bin.ts', 'src/bundle/split-child.ts', 'src/bundle/pin-child.ts'],
   outdir: 'dist',
@@ -26,6 +26,19 @@ const result = await Bun.build({
 })
 if (!result.success) {
   for (const log of result.logs) console.error(log)
+  process.exit(1)
+}
+
+// The diff of one patch runs in its own `bun` process too.
+const patchChild = await Bun.build({
+  entrypoints: ['src/patch/child.ts'],
+  outdir: 'dist',
+  naming: 'patch-child.js',
+  target: 'bun',
+  format: 'esm',
+})
+if (!patchChild.success) {
+  for (const log of patchChild.logs) console.error(log)
   process.exit(1)
 }
 
@@ -68,5 +81,5 @@ const text = await bin.text()
 if (!text.startsWith('#!')) await Bun.write('dist/bin.js', `#!/usr/bin/env bun\n${text}`)
 await Bun.$`chmod +x dist/bin.js`
 console.log(
-  'built dist/bin.js, dist/split-child.js, dist/pin-child.js, dist/ExpoConfigLoader.js, dist/sim-host.js, dist/server/',
+  'built dist/bin.js, dist/split-child.js, dist/pin-child.js, dist/patch-child.js, dist/ExpoConfigLoader.js, dist/sim-host.js, dist/server/',
 )

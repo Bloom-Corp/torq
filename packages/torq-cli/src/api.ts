@@ -64,8 +64,11 @@ import type {
   NotifyWorkflowResponse,
   NotifyWorkflowsResponse,
   PatchReleaseRequest,
+  PatchesResponse,
   Platform,
   PutRampRequest,
+  PutPatchesRequest,
+  PutPatchesResponse,
   PutRampResponse,
   PutSourceMapResponse,
   RampsResponse,
@@ -73,6 +76,7 @@ import type {
   ResumeRampResponse,
   ReleaseResponse,
   Release,
+  ReleasePatches,
   RegisterBinaryRequest,
   RegisterBinaryResponse,
   RollbackRequest,
@@ -242,6 +246,22 @@ export class ConsoleApi {
   getErrors(releaseId: string): Promise<ErrorsResponse> {
     const path = `/v1/dash/releases/${encodeURIComponent(releaseId)}/errors`
     return callServer<ErrorsResponse>(this.console, this.token, this.doFetch, path)
+  }
+
+  /** Whether publish may store patches for each platform (`torq patches`). */
+  getPatches(appId: string): Promise<PatchesResponse> {
+    const path = `/v1/dash/patches?appId=${encodeURIComponent(appId)}`
+    return callServer<PatchesResponse>(this.console, this.token, this.doFetch, path)
+  }
+
+  /** Turns patches on or off; off also takes them from every release of those platforms. */
+  putPatches(request: PutPatchesRequest): Promise<PutPatchesResponse> {
+    const init = {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(request),
+    }
+    return callServer<PutPatchesResponse>(this.console, this.token, this.doFetch, '/v1/dash/patches', init)
   }
 
   /** Asks what the next run of the checks would do. Nothing is changed on the server. */
@@ -835,12 +855,15 @@ export class AdminApi {
     rolloutPercent: number
     /** Stored stopped (`stopped: "1"`), offered to no device: an arm of an experiment. It sends no rollout percent. */
     stopped?: boolean
+    /** The patches publish stored (patch-updates.md). A server from before them ignores the field. */
+    patches?: ReleasePatches
   }): Promise<Release> {
     const form = new FormData()
     form.set('manifest', input.manifest)
     form.set('signature', input.signature)
     if (input.stopped === true) form.set('stopped', '1')
     else form.set('rolloutPercent', String(input.rolloutPercent))
+    if (input.patches !== undefined) form.set('patches', JSON.stringify(input.patches))
     form.set('bundle', new Blob([input.bundle]), 'main.hbc')
     const result = await this.call<CreateReleaseResponse>('/v1/admin/releases', { method: 'POST', body: form })
     return result.release
