@@ -2587,8 +2587,9 @@ has the exact steps:
     account.
 *   `changes`: a path filter that decides whether the console jobs run. A change
     to none of the console's inputs (`packages/torq-dashboard`,
-    `packages/torq-server`, `packages/torq-protocol`, `packages/nitro-ui-torq`,
-    two files of the CLI, `e2e/lib`, `bun.lock`, the root `package.json` and
+    `packages/torq-server`, `packages/torq-protocol`, the SDK's
+    `src/banner-style.ts` and `package.json` in `packages/nitro-ui-torq`, a few
+    files of the CLI, `e2e/lib`, `bun.lock`, the root `package.json` and
     tsconfig files, and `ci.yml`) skips both console jobs.
 *   `console`: in the pinned Playwright container, the dashboard's tests, its
     build and its size budget (`bun run --cwd packages/torq-dashboard test`,

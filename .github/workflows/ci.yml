@@ -70,9 +70,10 @@ jobs:
   changes:
     # Decides whether the console jobs run. A pull request is compared with its base through the API; a push to main
     # with the commit before it. The list is what the console's tests read: the dashboard, the console Worker the
-    # screens server runs and the protocol it speaks, the SDK's banner style, and the pieces of the e2e harness and the
-    # CLI that `tests/screens-server.ts` imports. A change to none of them skips both jobs, on main as well, so a commit
-    # that touches only docs or native code waits for no browser. The `native` and `rn` lists add the CLI code those
+    # screens server runs and the protocol it speaks, the SDK's banner style and the export map that names it, and the
+    # pieces of the e2e harness and the CLI that `tests/screens-server.ts` imports. A change to none of them skips both
+    # jobs, on main as well, so a commit that touches only docs or native code waits for no browser. An import of anything
+    # else from the SDK or the native core needs its file in the list. The `native` and `rn` lists add the CLI code those
     # jobs run on real apps (`torq init`, `keys certify`, `doctor`, `publish --dry-run`, `binaries register --dry-run`),
     # not all of the CLI.
     runs-on: ubuntu-latest
@@ -97,8 +98,9 @@ jobs:
               - 'packages/torq-dashboard/**'
               - 'packages/torq-server/**'
               - 'packages/torq-protocol/**'
-              - 'packages/nitro-ui-torq/**'
-              - 'packages/torq-native-core/**'
+              # All the console takes from the SDK. The file imports nothing.
+              - 'packages/nitro-ui-torq/src/banner-style.ts'
+              - 'packages/nitro-ui-torq/package.json'
               - 'packages/torq-cli/src/wrangler-config.ts'
               - 'packages/torq-cli/src/errors.ts'
               # What a sim's live page shares with the gate that serves it.
