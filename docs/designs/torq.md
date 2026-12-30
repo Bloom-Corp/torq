@@ -2585,7 +2585,9 @@ has the exact steps:
 *   `e2e`: `bun run e2e` with the device and console Workers under `wrangler dev
     --local`, using synthetic releases, so it needs no app, phone or Cloudflare
     account.
-*   `changes`: a path filter that decides whether the console jobs run. A change
+*   `changes`: path filters that decide which jobs run. A change to nothing but
+    `docs/`, `apps/docs/` and the Markdown files at the root skips `e2e`,
+    `bun-target`, `docker` and `pack-smoke`, which read none of them. A change
     to none of the console's inputs (`packages/torq-dashboard`,
     `packages/torq-server`, `packages/torq-protocol`, the SDK's
     `src/banner-style.ts` and `package.json` in `packages/nitro-ui-torq`, a few
