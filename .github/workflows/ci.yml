@@ -48,6 +48,8 @@ jobs:
   e2e:
     # Starts the device and console Workers with `wrangler dev --local` (a test-only router in front) and runs the
     # end-to-end harness. With CI set it uses synthetic releases and needs no app, phone or Cloudflare account.
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -68,20 +70,23 @@ jobs:
       # `torq move`: its own Workers and Docker servers, so it takes no `--target`. About a minute.
       - run: bun run e2e --only=move
   changes:
-    # Decides whether the console jobs run. A pull request is compared with its base through the API; a push to main
-    # with the commit before it. The list is what the console's tests read: the dashboard, the console Worker the
+    # Decides which jobs run. `linux` always does. `e2e`, `bun-target`, `docker` and `pack-smoke` skip a change to
+    # nothing but `docs/`, `apps/docs/` and the Markdown files at the root, none of which they read; a package's README
+    # and `e2e/RESULTS.md` count as code. A pull request is compared with its base through the API; a push to main with
+    # the commit before it. The `console` list is what the console's tests read: the dashboard, the console Worker the
     # screens server runs and the protocol it speaks, the SDK's banner style and the export map that names it, and the
     # pieces of the e2e harness and the CLI that `tests/screens-server.ts` imports. A change to none of them skips both
-    # jobs, on main as well, so a commit that touches only docs or native code waits for no browser. An import of anything
-    # else from the SDK or the native core needs its file in the list. The `native` and `rn` lists add the CLI code those
-    # jobs run on real apps (`torq init`, `keys certify`, `doctor`, `publish --dry-run`, `binaries register --dry-run`),
-    # not all of the CLI.
+    # jobs, on main as well, so a commit that touches only docs or native code waits for no browser. An import of
+    # anything else from the SDK or the native core needs its file in the list. The `native` and `rn` lists add the CLI
+    # code those jobs run on real apps (`torq init`, `keys certify`, `doctor`, `publish --dry-run`, `binaries register
+    # --dry-run`), not all of the CLI.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
     outputs:
+      code: ${{ steps.filter.outputs.code }}
       console: ${{ steps.filter.outputs.console }}
       native: ${{ steps.filter.outputs.native }}
       swift: ${{ steps.filter.outputs.swift }}
@@ -94,6 +99,9 @@ jobs:
         id: filter
         with:
           filters: |
+            # One pattern with braces: a file matches a filter when any line does, so several `!` lines would match all.
+            code:
+              - '!{docs/**,apps/docs/**,*.md}'
             console:
               - 'packages/torq-dashboard/**'
               - 'packages/torq-server/**'
@@ -396,6 +404,8 @@ jobs:
     # The Docker entry's target. It runs the server's test suite with the bindings `bun.ts` builds (SQLite, a folder and
     # in-memory limits) instead of the Workers runtime, then the end-to-end harness against `bun dist/bun.js`, with no
     # container. With CI set the harness uses synthetic releases and needs no app, phone or Cloudflare account.
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -420,6 +430,8 @@ jobs:
     # with its own certificate authority (`tls internal`) instead of asking Let's Encrypt, and Caddy's HTTPS port is
     # published on a free port of 127.0.0.1 instead of 80 and 443, which the runner sometimes has in use. The job then
     # trusts that authority and requests /v1/health over HTTPS on that port.
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -502,6 +514,8 @@ jobs:
     # Packs torq-cli and nitro-ui-torq, installs the tarballs into a fresh create-nitro-ui@0.3.0 app and runs
     # typecheck, `torq init|doctor|publish --dry-run` against a local wrangler dev server and `nitro-ui prepare`.
     # Nothing is published.
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
